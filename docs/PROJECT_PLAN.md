@@ -65,6 +65,8 @@ The lag distribution is bimodal: a fast mode well under 350µs (IEX repricing) a
 | NASDAQ TotalView-ITCH | Trigger events + Strategy Studio ticks | Source to confirm; build on last year's group_01 pipeline |
 | IEX DEEP (already parsed: SPY, 2022-08-01) | Strategy Studio warm-up, early prototyping | Done |
 
+If DEEP+ cannot be obtained: see `docs/data_contingency.md` (WRDS TAQ or Databento IEX top of book; D-Limit before/after becomes the Q2 test).
+
 **Scope**
 - Symbol: SPY only.
 - Dates: 1 dev day, then ~5 days total (3 in-sample, 2 out-of-sample). Days must exist for both venues.
