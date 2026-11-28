@@ -36,11 +36,11 @@ On every NASDAQ best bid/offer update (time `t0`, NASDAQ tick timestamp):
 ## 5. Latency
 
 - `L` = our one-way reaction latency, from the NASDAQ update to our order arriving at IEX's speed-bump entry (and from an IEX fill to the hedge arriving at NASDAQ).
-- Strategy Studio's `latencyToExchange` looks like integer **milliseconds** (`docs/vm_environment.md`), so it cannot express 350µs. Keep the simulator latency at **0** and delay sends **inside the strategy** with timers, like group_01's `VenueArbPlusLatencyStrategy` (`latency_ns`):
+- Strategy Studio's `latencyToExchange` is in integer **milliseconds** (confirmed 2026-11-28) (`docs/vm_environment.md`), so it cannot express 350µs. Keep the simulator latency at **0** and delay sends **inside the strategy** with timers, like group_01's `VenueArbPlusLatencyStrategy` (`latency_ns`):
   - IEX leg: schedule the send at `t0 + L + 350µs`.
   - Hedge / flatten: schedule at event time + `L`.
 - Sweep grid for `L` (µs): **0, 25, 50, 100, 200, 350, 500, 1000, 2000**, then refine around the cliff. Note that small `L` values are below the physical one-way latency between NASDAQ's and IEX's data centers; we still run them and mark the physical floor on the chart.
-- Please confirm the unit once: run with `-latency_to_exchange 1` and check that entry → fill is 1 ms.
+- Unit check done (Qunbo, 2026-11-28): `-latency_to_exchange 1` → entry to fill exactly 1 ms. For the sweep, give each run a name with its L (or one folder per L); `evaluate_backtest.py --latency-map` accepts run ids or folder names.
 
 ## 6. What to export per run (for `scripts/evaluate_backtest.py`)
 

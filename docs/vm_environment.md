@@ -48,7 +48,7 @@ Shared install (owned by `vagrant`, **do not edit**): `/shared/ss/bt` (backteste
 
 | Column | Value | Meaning |
 |---|---|---|
-| `latencyToExchange` | 0 | order → exchange latency (**units unconfirmed**; test by backtest) |
+| `latencyToExchange` | 0 | order → exchange latency (**milliseconds**, confirmed 2026-11-28) |
 | `latencyFromExchange` | 0 | exchange → strategy latency |
 | `excessSlippage` | 0.0 | extra slippage |
 | `liquidityMultiplier` | 1.0 | fillable size = displayed size × this |
@@ -56,7 +56,7 @@ Shared install (owned by `vagrant`, **do not edit**): `/shared/ss/bt` (backteste
 
 Default latency is zero, which is the natural starting point of our latency sweep. Last year's group_06 set latency from the command line: `StrategyCommandLine cmd set_simulator_params -latency_to_exchange <value>`.
 
-**Units are very likely milliseconds.** In last year's exports, group_04 (default settings) shows 0 ms from order entry to fill, and group_06 (`LATENCY=10`) shows exactly 10.000 ms (minimum and median over 9,056 filled orders). With an integer column in milliseconds, the simulator **cannot express 350µs**, so our sub-millisecond sweep has to delay reactions inside the strategy (as in group_01's `VenueArbPlusLatencyStrategy` with `latency_ns`), with the simulator latency left at 0. To confirm on this VM: run once with `-latency_to_exchange 1` and check that entry → fill is 1 ms.
+**Units are milliseconds (confirmed).** In last year's exports, group_04 (default settings) shows 0 ms from order entry to fill, and group_06 (`LATENCY=10`) shows exactly 10.000 ms (minimum and median over 9,056 filled orders). With an integer column in milliseconds, the simulator **cannot express 350µs**, so our sub-millisecond sweep has to delay reactions inside the strategy (as in group_01's `VenueArbPlusLatencyStrategy` with `latency_ns`), with the simulator latency left at 0. Confirmed on this VM (Qunbo, 2026-11-28): with `-latency_to_exchange 1` the same SPY order filled exactly 1.000 ms after entry (14:30:00.011202 → .012202), same price and size; with 0 the fill time equals the entry time.
 
 **Fees** (`strategy.db`, table `AccountFees`): `costPerContract = 0.0012` ($ per share), `salesFeesPercentageOfNotional = 2.24e-05` (sell-side regulatory fee), others 0. This is one venue-independent fee; venue-specific IEX vs. NASDAQ take fees will be handled in our evaluation code.
 

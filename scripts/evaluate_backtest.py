@@ -60,7 +60,8 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--results-dir", type=Path, required=True, help="folder with exported BACK_*_{fill,order,pnl}.csv")
     p.add_argument("--scenario", default="base", help="fee scenario in config/fees.yaml")
-    p.add_argument("--latency-map", type=Path, help="CSV with columns run,latency_us")
+    p.add_argument("--latency-map", type=Path,
+                   help="CSV with columns run,latency_us; run = run id from summary.csv or a sub-folder name")
     p.add_argument("--out", type=Path, help="output folder (default results/backtest_eval)")
     a = p.parse_args(argv)
 
@@ -70,22 +71,30 @@ def main(argv: list[str] | None = None) -> None:
     out = a.out or (config.results_dir() / "backtest_eval")
     out.mkdir(parents=True, exist_ok=True)
 
-    summaries = {r.name: summarize_run(r, a.scenario) for r in runs}
-    table = pd.DataFrame(summaries.values())
+    summaries = {r.run_id: summarize_run(r, a.scenario) for r in runs}
+    table = pd.DataFrame(list(summaries.values()))
     table.to_csv(out / "summary.csv", index=False)
     cols = ["run", "start", "orders", "fill_rate", "shares", "gross_pnl", f"fees_{a.scenario}", "net_pnl",
             "net_pnl_per_share", "ss_reported_pnl", "entry_to_fill_ms_median"]
     print(table[cols].to_string(index=False, float_format=lambda x: f"{x:,.4f}"))
 
     if a.latency_map:
-        m = pd.read_csv(a.latency_map)
+        m = pd.read_csv(a.latency_map, dtype={"run": str})
+        # a sub-folder name works too, if exactly one run sits in it
+        by_folder = pd.Series([r.folder for r in runs]).value_counts()
+        for r in runs:
+            if r.folder and by_folder[r.folder] == 1 and r.folder not in summaries:
+                summaries[r.folder] = summaries[r.run_id]
         missing = set(m["run"]) - summaries.keys()
         if missing:
             sys.exit(f"runs in --latency-map not found in results: {sorted(missing)}")
         sweep, cliff = latency_sweep({float(r.latency_us): summaries[r.run] for r in m.itertuples()})
         sweep.to_csv(out / "latency_sweep.csv", index=False)
         plot_sweep(sweep, cliff, out / "pnl_vs_latency.png", f"Net PnL vs. simulated latency ({a.scenario} fees)")
-        print(f"\ncliff: {cliff if cliff is not None else 'not reached'} µs  -> {out / 'pnl_vs_latency.png'}")
+        base = sweep.loc[sweep["latency_us"].idxmin(), "net_pnl"]
+        msg = (f"{cliff:g} µs" if cliff is not None
+               else "none: not profitable at the smallest latency" if not base > 0 else "not reached in grid")
+        print(f"\ncliff: {msg}  -> {out / 'pnl_vs_latency.png'}")
     print(f"\nwrote {out}")
 
 

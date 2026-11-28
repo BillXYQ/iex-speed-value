@@ -43,7 +43,7 @@ From `docs/iteration_log.md`: what changed, why, and the result, in order.
 - Cross-venue lags rely on exchange clocks agreeing; same-ns ties are flagged.
 - Top-of-book simulation without market impact; NBBO built from IEX + NASDAQ only.
 - D-Limit attribution is inferred from fingerprints, not labelled by IEX; users can mimic the pattern.
-- Strategy Studio latency appears to be in whole ms, so sub-ms latency is simulated inside the strategy.
+- Strategy Studio latency is in whole ms (confirmed), so sub-ms latency is simulated inside the strategy.
 - ~5 trading days, one symbol.
 
 ## 9. Conclusion (Yiqi, Qunbo) ⬜
