@@ -82,6 +82,8 @@ _Placeholder — to be filled in as the pipeline is built._
      `python3 scripts/iex_bbo_prototype.py --tick-file <relative to raw_data_dir> [--book-file <course book_updates CSV>]`
    - Order fates and D-Limit labels from Aditi's DEEP+ Parquet (`docs/dlimit_identification.md`):
      `python3 scripts/order_fates.py --date YYYYMMDD [--with-nasdaq] [--no-batch] [--no-nbbo]`
+   - Q1/Q2 IEX response lags to NASDAQ moves, attributed to D-Limit / cancel / execution when DEEP+ orders exist:
+     `python3 scripts/quote_lags.py --date YYYYMMDD [--min-move 1] [--window-us 5000]`
    - Python latency sweep of the stale-quote taker (`docs/strategy_spec.md`), cross-check for Strategy Studio:
      `python3 scripts/py_latency_sweep.py --date YYYYMMDD [--latencies 0,25,...] [--edges 1,2,3,4]`
    - Tests: `python3 -m pytest tests`
