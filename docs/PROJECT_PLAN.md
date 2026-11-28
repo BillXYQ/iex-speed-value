@@ -100,10 +100,10 @@ The lag distribution is bimodal: a fast mode well under 350µs (IEX repricing) a
 Validate on a handful of examples before applying at scale.
 
 ### 4.4 Strategy (taking)
-- Signal: NASDAQ BBO moves so an IEX quote becomes stale by at least N ticks after fees.
-- Action: IOC order on IEX to take the stale quote; exit on IEX after a fixed short holding time.
-- Fair value: NASDAQ mid.
-- Limits: max position, max holding time.
+Full spec: `docs/strategy_spec.md`.
+- Signal: NASDAQ BBO moves so an IEX quote is stale by at least N cents (N ≥ 3 expected with base fees).
+- Action: IOC on IEX at the stale price, arriving after L + 350µs; hedge each fill immediately with an IOC on NASDAQ.
+- Limits: 100 shares per order, max position 500, flat before the close.
 
 ### 4.5 Latency in Strategy Studio
 - Find the default simulated latency (professor: 0 or 100µs, in a SQLite settings DB) and how to change it (group_06 used `set_simulator_params -latency_to_exchange`; confirm units).
@@ -111,7 +111,7 @@ Validate on a handful of examples before applying at scale.
 - Add IEX's 350µs inbound speed bump to orders sent to IEX.
 
 ### 4.6 Latency sweep (main result)
-- Grid (µs): 0, 50, 100, 200, 350, 500, 1000; refine around the cliff.
+- Grid for L (µs): 0, 25, 50, 100, 200, 350, 500, 1000, 2000; refine around the cliff.
 - Per point: PnL after fees, fills, fill rate, PnL per share.
 - Output: PnL-vs-latency curve and the cliff location.
 
