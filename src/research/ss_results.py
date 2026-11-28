@@ -62,24 +62,33 @@ def read_pnl(path: str | Path) -> pd.DataFrame:
 
 @dataclass
 class Run:
-    name: str
+    name: str  # strategy name from the file name
     start: dt.date
     end: dt.date
     fills: pd.DataFrame
     orders: pd.DataFrame
     pnl: pd.DataFrame
+    folder: str = ""   # sub-folder relative to the results dir ("" if at the top)
+    run_id: str = ""   # unique label: the name, or folder/name if names repeat
 
 
 def find_runs(results_dir: str | Path) -> list[Run]:
-    """Group the exported CSVs in a directory into runs."""
+    """Group the exported CSVs under a directory (searched recursively) into runs.
+
+    Several runs can share a strategy name (e.g. one folder per latency); each run
+    then gets run_id = "folder/name" (plus the export time if still ambiguous).
+    """
+    root = Path(results_dir)
     groups: dict[tuple, dict[str, Path]] = {}
-    for p in Path(results_dir).glob("BACK_*.csv"):
+    for p in root.rglob("BACK_*.csv"):
         m = RUN_RE.search(p.name)
         if m:
-            key = (m["name"], m["created"], m["start"], m["end"])
+            folder = p.parent.relative_to(root).as_posix()
+            folder = "" if folder == "." else folder
+            key = (folder, m["name"], m["created"], m["start"], m["end"])
             groups.setdefault(key, {})[m["kind"]] = p
     runs = []
-    for (name, _created, start, end), files in sorted(groups.items()):
+    for (folder, name, created, start, end), files in sorted(groups.items()):
         if {"fill", "order", "pnl"} - files.keys():
             continue
         runs.append(Run(
@@ -89,7 +98,19 @@ def find_runs(results_dir: str | Path) -> list[Run]:
             fills=read_fills(files["fill"]),
             orders=read_orders(files["order"]),
             pnl=read_pnl(files["pnl"]),
+            folder=folder,
+            run_id=created,  # placeholder, resolved below
         ))
+    names = pd.Series([r.name for r in runs])
+    with_folder = pd.Series([f"{r.folder}/{r.name}" if r.folder else r.name for r in runs])
+    for i, r in enumerate(runs):
+        if (names == r.name).sum() == 1:
+            rid = r.name
+        elif (with_folder == with_folder[i]).sum() == 1:
+            rid = with_folder[i]
+        else:
+            rid = f"{with_folder[i]}@{r.run_id}"
+        r.run_id = rid
     return runs
 
 
@@ -136,7 +157,9 @@ def summarize_run(run: Run, scenario: str = "base", mark_price: float | None = N
     n_filled = int((o["FilledQty"].abs() > 0).sum())
     lat = entry_to_fill_ms(o)
     return {
-        "run": run.name,
+        "run": run.run_id or run.name,
+        "strategy": run.name,
+        "folder": run.folder,
         "start": run.start.isoformat(),
         "end": run.end.isoformat(),
         "orders": n_orders,
@@ -161,13 +184,16 @@ def latency_sweep(summaries: dict[float, dict], drop: float = 0.5) -> tuple[pd.D
     """Combine per-latency summaries into one table and find the cliff.
 
     summaries: {latency_us: summarize_run(...)}. The cliff is the smallest latency at which
-    net PnL falls to `drop` x the zero-latency net PnL or below (or to <= 0 if that baseline
-    is not positive).
+    net PnL falls to `drop` x the zero-latency net PnL or below. If the strategy is not
+    profitable at the smallest latency there is no cliff (None), same rule as
+    backtest.find_cliff.
     """
     df = pd.DataFrame.from_dict(summaries, orient="index").rename_axis("latency_us").sort_index().reset_index()
     if df.empty:
         return df, None
     base = df.loc[df["latency_us"].idxmin(), "net_pnl"]
-    threshold = base * drop if base > 0 else 0.0
+    if not base > 0:
+        return df, None
+    threshold = base * drop
     hit = df[(df["latency_us"] > df["latency_us"].min()) & (df["net_pnl"] <= threshold)]
     return df, (float(hit["latency_us"].iloc[0]) if len(hit) else None)

@@ -69,3 +69,22 @@ def test_latency_sweep_cliff():
     assert cliff == 200
     _, none = latency_sweep({0: {"net_pnl": 10.0}, 100: {"net_pnl": 9.0}})
     assert none is None
+
+
+def test_same_name_runs_in_folders_and_folder_latency_map(tmp_path):
+    """One folder per latency, same strategy name (how the first VM smoke test was exported)."""
+    for folder, created in (("latency0", "2026-11-28_190312"), ("latency1", "2026-11-28_190601")):
+        (tmp_path / folder).mkdir()
+        write_run(tmp_path / folder, name="IexSmoke01", created=created)
+    runs = find_runs(tmp_path)
+    assert sorted(r.run_id for r in runs) == ["latency0/IexSmoke01", "latency1/IexSmoke01"]
+
+    import subprocess
+    lm = tmp_path / "map.csv"
+    lm.write_text("run,latency_us\nlatency0,0\nlatency1,1000\n")
+    out = tmp_path / "out"
+    script = Path(__file__).resolve().parent.parent / "scripts" / "evaluate_backtest.py"
+    res = subprocess.run([sys.executable, str(script), "--results-dir", str(tmp_path),
+                          "--latency-map", str(lm), "--out", str(out)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    assert (out / "latency_sweep.csv").exists()
