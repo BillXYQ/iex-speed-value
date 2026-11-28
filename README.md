@@ -82,6 +82,8 @@ _Placeholder — to be filled in as the pipeline is built._
      `python3 scripts/iex_bbo_prototype.py --tick-file <relative to raw_data_dir> [--book-file <course book_updates CSV>]`
    - Order fates and D-Limit labels from Aditi's DEEP+ Parquet (`docs/dlimit_identification.md`):
      `python3 scripts/order_fates.py --date YYYYMMDD [--with-nasdaq] [--no-batch] [--no-nbbo]`
+   - Python latency sweep of the stale-quote taker (`docs/strategy_spec.md`), cross-check for Strategy Studio:
+     `python3 scripts/py_latency_sweep.py --date YYYYMMDD [--latencies 0,25,...] [--edges 1,2,3,4]`
    - Tests: `python3 -m pytest tests`
 4. Strategy Studio backtest + latency sweep → Qunbo's repo (TBD)
 5. Evaluation (PnL vs. latency, out-of-sample) → `src/research/ss_results.py`, `src/research/fees.py`
