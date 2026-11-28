@@ -49,19 +49,23 @@ User actions, by contrast:
 - **Modify, size down, priority kept** → user partial cancel.
 - **Modify, price change, not batched, ≥ 350 µs after the triggering NASDAQ move** → likely user replace.
 
-## 5. Proposed classification for the order-fate code
+## 5. Classification used by the order-fate code (`src/research/order_fates.py`)
 
 | Label | Rule (first match wins) |
 |---|---|
-| `dlimit_adjust` | Modify, price less aggressive, size unchanged, priority reset, and (batch of ≥ 2 same-side modifies at the same `ts_exch_ns` **or** new price = NBB−1¢ / NBO+1¢ at that moment) |
-| `dlimit_optin_reprice` | Modify, price more aggressive back to NBB/NBO, 10 ms (± tolerance) after a `dlimit_adjust` on the same Order ID |
-| `dlimit_optin_cancel` | Delete 10 ms (± tolerance) after a `dlimit_adjust` on the same Order ID |
-| `user_partial_cancel` | Modify, size down, price unchanged, priority kept |
-| `user_replace` | Other Modify with a price change |
-| `user_cancel` | Other Delete |
-| `execute`, `clear` | As on the feed |
+| `add`, `execute`, `clear` | As on the feed |
+| `dlimit_adjust` | Modify, price less aggressive, size unchanged, priority reset, and (batch of ≥ 2 same-side such modifies at the same `ts_exch_ns` **or** new price = NBB−1¢ / NBO+1¢ just before) |
+| `dlimit_optin_reprice` | Modify, price more aggressive, 10 ms (± 1 ms) after a `dlimit_adjust` of the same order life |
+| `dlimit_optin_cancel` | Delete 10 ms (± 1 ms) after a `dlimit_adjust` of the same order life |
+| `partial_cancel` | Modify, size down, price unchanged |
+| `size_increase` | Modify, size up, price unchanged (reserve refill or user increment) |
+| `reprice_other` | Any other Modify with a price change (user replace, display-price sliding, or an unbatched D-Limit move) |
+| `cancel` | Any other Delete |
+| `modify_other` | Modify with no price or size change |
 
-Sensitivity checks: drop the batch condition; drop the NBB−1¢ condition; vary the 10 ms tolerance. Report how many events move between labels.
+Order IDs can be reused after a Delete (DEEP+ spec), so each `add` starts a new "life" of that ID.
+
+Sensitivity checks (`scripts/order_fates.py --no-batch`, `--no-nbbo`, `--optin-ms`, `--tol-ms`): report how many events move between labels.
 
 Caveats: a user could mimic the D-Limit pattern; IEX and NASDAQ clocks need a documented comparability check before using the 350 µs timing test; NBB here means the NBBO built from our data (IEX + NASDAQ only), not the full SIP.
 

@@ -80,6 +80,8 @@ _Placeholder — to be filled in as the pipeline is built._
 3. Event study (quote propagation lags, order fates) → `src/research/` (TBD)
    - Stage 1 IEX-only prototype (course DEEP tick file → `bbo` → stats/figures):
      `python3 scripts/iex_bbo_prototype.py --tick-file <relative to raw_data_dir> [--book-file <course book_updates CSV>]`
+   - Order fates and D-Limit labels from Aditi's DEEP+ Parquet (`docs/dlimit_identification.md`):
+     `python3 scripts/order_fates.py --date YYYYMMDD [--with-nasdaq] [--no-batch] [--no-nbbo]`
    - Tests: `python3 -m pytest tests`
 4. Strategy Studio backtest + latency sweep → Qunbo's repo (TBD)
 5. Evaluation (PnL vs. latency, out-of-sample) → `src/research/ss_results.py`, `src/research/fees.py`
