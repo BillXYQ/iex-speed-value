@@ -44,6 +44,9 @@ From `docs/iteration_log.md`: what changed, why, and the result, in order.
 - Top-of-book simulation without market impact; NBBO built from IEX + NASDAQ only.
 - D-Limit attribution is inferred from fingerprints, not labelled by IEX; users can mimic the pattern.
 - Strategy Studio latency is in whole ms (confirmed), so sub-ms latency is simulated inside the strategy.
+- "Faster than 350µs" is an upper bound on IEX-initiated repricing: customers can react to earlier signals elsewhere (ES, Arca, Cboe). Placebo timing table reported alongside.
+- SPY's high price makes the Section 31 fee dominate the round-trip cost in our window; results are shown with and without it.
+- Not yet checked, so not cited: Hasbrouck (1995), Hasbrouck and Saar (2013), Menkveld and Zoican (2017) were suggested by a reviewer; verify before adding. The physical NASDAQ–IEX one-way latency floor also needs a source before it goes on a chart.
 - ~5 trading days, one symbol.
 
 ## 9. Conclusion (Yiqi, Qunbo) ⬜
@@ -60,10 +63,15 @@ Contributions per member; commands from the three repos' READMEs.
 - Aquilina, Budish and O'Neill (2022), "Quantifying the High-Frequency Trading 'Arms Race'," *QJE* 137(1), 493–564. LSE message data: races are frequent and the modal race is decided in 5–10 µs. Motivates why a 350µs delay matters.
 - Shkilko and Sokolov (2020), "Every Cloud Has a Silver Lining: Fast Trading, Microwave Connectivity, and Trading Costs," *JF* 75(6), 2899–2927. When weather removes the fastest traders' edge, adverse selection and trading costs fall.
 
+- Bartlett and McCrary (2019), "How Rigged Are Stock Markets? Evidence from Microsecond Timestamps," *Journal of Financial Markets* 45, 37–60. SIP vs. direct-feed latencies (~1.1 ms for quotes) and how little is gained from them; supports our clock/latency discussion.
+- Baldauf and Mollner (2020), "High-Frequency Trading and Market Performance," *JF* 75(3), 1495–1526. Theory: faster sniping lowers information production; delaying all orders except cancellations restores the trade-off, which is the logic of a speed bump.
+
 **Speed bumps and IEX.**
 - Hu (2019), "Intentional Access Delays, Market Quality, and Price Discovery: Evidence from IEX Becoming an Exchange," SEC DERA / SSRN 3195001. Trading costs and adverse selection fall after IEX's speed bump gets a protected quote.
 - Brolley and Cimon (2020), "Order-Flow Segmentation, Liquidity, and Price Discovery: The Role of Latency Delays," *JFQA* 55(8), 2555–2587. Theory: a delay improves liquidity at the delayed venue but moves informed flow elsewhere.
 - Chen, Foley, Goldstein and Ruf (2017), "The Value of a Millisecond: Harnessing Information in Fast, Fragmented Markets," SSRN 2860359.
+
+- Aldrich and Friedman (2023), "Order Protection Through Delayed Messaging," *Management Science* 69(2), 774–790. Model (plus lab evidence) of how a messaging delay protects pegged orders, at the cost of longer queues.
 
 **The crumbling quote signal and D-Limit.**
 - Bishop (2017), "The Evolution of the Crumbling Quote Signal," IEX white paper. Origins and performance of the signal behind D-Limit.

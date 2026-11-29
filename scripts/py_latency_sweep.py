@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
-from src.research.backtest import find_cliff, is_profitable_at_zero, sweep  # noqa: E402
+from src.research.backtest import find_breakeven, find_cliff, is_profitable_at_zero, sweep  # noqa: E402
 from src.research.schema import load_table, validate_bbo  # noqa: E402
 
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e5e5e5"
@@ -34,7 +34,8 @@ RAMP = ["#84b9f3", "#338ced", "#1b64be", "#0e3d7e"]
 SPEED_BUMP_US = 350
 
 
-def plot(table, path, title, col="net_base"):
+def plot(table, path, title, col="net_base", ylabel="net PnL after base fees ($)", zero_line=True,
+         direct_labels=True):
     edges = sorted(table["min_edge_ticks"].unique())
     colors = RAMP[:len(edges)] if len(edges) <= len(RAMP) else [RAMP[-1]] * len(edges)
     fig, ax = plt.subplots(figsize=(7.5, 4), dpi=150)
@@ -42,9 +43,11 @@ def plot(table, path, title, col="net_base"):
         t = table[table["min_edge_ticks"] == n].sort_values("latency_us")
         ax.plot(t["latency_us"], t[col], color=c, linewidth=2, marker="o", markersize=5, label=f"N = {n}¢")
         # label at L = 0, where the lines are furthest apart (they converge at high L)
-        ax.annotate(f"N={n}¢", (t["latency_us"].iloc[0], t[col].iloc[0]), xytext=(6, 4),
-                    textcoords="offset points", va="bottom", color=TEXT2, fontsize=8)
-    ax.axhline(0, color=TEXT2, linewidth=1)
+        if direct_labels:
+            ax.annotate(f"N={n}¢", (t["latency_us"].iloc[0], t[col].iloc[0]), xytext=(6, 4),
+                        textcoords="offset points", va="bottom", color=TEXT2, fontsize=8)
+    if zero_line:
+        ax.axhline(0, color=TEXT2, linewidth=1)
     lats = sorted(table["latency_us"].unique())
     ax.set_xscale("symlog", linthresh=25)
     ax.set_xlim(left=0, right=max(lats) * 1.15)
@@ -54,7 +57,7 @@ def plot(table, path, title, col="net_base"):
     ax.axvline(SPEED_BUMP_US, color=GRID, linewidth=1, linestyle="--")
     ax.set_title(title, loc="left", color=TEXT, fontsize=12, pad=10)
     ax.set_xlabel("reaction latency L (µs, IEX order also waits the 350µs speed bump)", color=TEXT2)
-    ax.set_ylabel("net PnL after base fees ($)", color=TEXT2)
+    ax.set_ylabel(ylabel, color=TEXT2)
     ax.grid(True, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     for s in ("top", "right"):
@@ -98,24 +101,35 @@ def main(argv: list[str] | None = None) -> None:
     res.mkdir(parents=True, exist_ok=True)
     table.to_csv(res / "sweep.csv", index=False)
     plot(table, res / "pnl_vs_latency.png", f"Stale-quote taker, SPY {day}: net PnL vs. latency")
+    plot(table, res / "pnl_vs_latency_no_sec31.png", f"SPY {day}: net PnL, exchange fees only (no Section 31)",
+         col="net_no_sec31", ylabel="net PnL, exchange fees only ($)")
+    # fee-independent view: share of signals whose stale IEX quote is still there on arrival
+    plot(table, res / "fill_rate_vs_latency.png", f"SPY {day}: share of signals filled vs. latency",
+         col="fill_rate", ylabel="fill rate (filled / signals)", zero_line=False, direct_labels=False)
 
     lines = [f"# Python latency sweep, SPY {day}", "",
              "Strategy: docs/strategy_spec.md. Simplifications: src/research/backtest.py "
              "(top of book only, no market impact, IEX and NASDAQ clocks taken as comparable).", "",
-             "| min edge N | cliff (base fees) | cliff (zero fees) |", "|---|---|---|"]
+             "Cliffs: L_50 = latency where net PnL halves vs. the smallest latency; L_0 = where it "
+             "reaches zero (src/research/cliffs.py).", "",
+             "| min edge N | base: L_50 / L_0 | no Section 31: L_50 / L_0 | zero fees: L_50 / L_0 |",
+             "|---|---|---|---|"]
     for n in edges:
         t = table[table["min_edge_ticks"] == n]
         def fmt(col, t=t):
             if not is_profitable_at_zero(t, col):
                 return "not profitable at L = 0"
-            c = find_cliff(t, col)
-            return "none in grid" if c is None else f"{c:g} µs"
-        lines.append(f"| {n}¢ | {fmt('net_base')} | {fmt('net_zero')} |")
+            f = lambda c: "beyond grid" if c is None else f"{c:g} µs"  # noqa: E731
+            return f"{f(find_cliff(t, col))} / {f(find_breakeven(t, col))}"
+        lines.append(f"| {n}¢ | {fmt('net_base')} | {fmt('net_no_sec31')} | {fmt('net_zero')} |")
     cols = ["min_edge_ticks", "latency_us", "signals", "filled_orders", "fill_rate", "shares",
-            "net_base", "net_iex_tier2", "net_zero", "flattened"]
+            "net_base", "net_iex_tier2", "net_no_sec31", "net_zero", "flattened", "hedge_missing",
+            "hedge_short_share"]
     lines += ["", table[cols].to_markdown(index=False, floatfmt=".3f"), ""]
     (res / "summary.md").write_text("\n".join(lines))
-    print("\n".join(lines[:6 + len(edges)]))
+    print("\n".join(lines[:8 + len(edges)]))
+    if table["hedge_missing"].sum():
+        print(f"WARNING: {int(table['hedge_missing'].sum())} hedges had no NASDAQ price (counted as 0 PnL)")
     print(f"Wrote {res}")
 
 

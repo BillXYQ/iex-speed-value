@@ -20,11 +20,26 @@ sec_section31:
   - {from: "2024-05-22", to: "2025-05-13", rate: 27.80e-6}   # $27.80 per million
   - {from: "2025-05-14", to: null,         rate: 0.0}
 
-# Fee scenarios for sensitivity analysis: per-venue remove fee in $/share.
+# Fee scenarios for sensitivity analysis: per-venue remove fee in $/share, and whether
+# the SEC Section 31 fee (sells only) applies. no_sec31 is the post-2025-05-14 regime
+# (Section 31 rate $0) and separates the exchange-fee hurdle from the regulatory fee,
+# which is large for a high-priced ETF like SPY (~1.6 cents/share at $580).
 scenarios:
-  base:      {iex: 0.0030, nasdaq: 0.0030}
-  iex_tier2: {iex: 0.0022, nasdaq: 0.0030}
-  zero:      {iex: 0.0,    nasdaq: 0.0}
+  base:      {iex: 0.0030, nasdaq: 0.0030, section31: true}
+  iex_tier2: {iex: 0.0022, nasdaq: 0.0030, section31: true}
+  no_sec31:  {iex: 0.0030, nasdaq: 0.0030, section31: false}
+  zero:      {iex: 0.0,    nasdaq: 0.0,    section31: false}
+
+# Strategy Studio MarketCenter names (and other spellings) -> our venue keys.
+# Unknown names raise an error instead of silently getting a $0 fee.
+venue_aliases:
+  iex: iex
+  iexg: iex
+  investors_exchange: iex
+  nasdaq: nasdaq
+  xnas: nasdaq
+  nsdq: nasdaq
+  nasdaq_omx: nasdaq
 
 # Strategy Studio's shared default (strategy.db AccountFees), for reference only:
 # $0.0012 per share + 2.24e-05 of notional on sells, the same for every venue.

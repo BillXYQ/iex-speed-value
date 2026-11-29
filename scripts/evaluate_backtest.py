@@ -29,6 +29,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
+from src.research.cliffs import breakeven_latency  # noqa: E402
 from src.research.ss_results import find_runs, latency_sweep, summarize_run  # noqa: E402
 
 BLUE, TEXT, TEXT2, GRID = "#257de0", "#191919", "#666666", "#e5e5e5"
@@ -92,9 +93,13 @@ def main(argv: list[str] | None = None) -> None:
         sweep.to_csv(out / "latency_sweep.csv", index=False)
         plot_sweep(sweep, cliff, out / "pnl_vs_latency.png", f"Net PnL vs. simulated latency ({a.scenario} fees)")
         base = sweep.loc[sweep["latency_us"].idxmin(), "net_pnl"]
-        msg = (f"{cliff:g} µs" if cliff is not None
-               else "none: not profitable at the smallest latency" if not base > 0 else "not reached in grid")
-        print(f"\ncliff: {msg}  -> {out / 'pnl_vs_latency.png'}")
+        be = breakeven_latency(sweep, "net_pnl")
+        fmt = lambda c: f"{c:g} µs" if c is not None else "not reached in grid"  # noqa: E731
+        if not base > 0:
+            print("\ncliff: none (not profitable at the smallest latency)")
+        else:
+            print(f"\nhalf-life latency L_50: {fmt(cliff)};  break-even latency L_0: {fmt(be)}")
+        print(f"chart: {out / 'pnl_vs_latency.png'}")
     print(f"\nwrote {out}")
 
 

@@ -52,8 +52,19 @@ def test_find_and_summarize(tmp_path):
 def test_fee_scenarios(tmp_path):
     write_run(tmp_path)
     run = find_runs(tmp_path)[0]
-    assert our_fees(run.fills, "zero").sum() == pytest.approx(100 * 580.05 * 27.80e-6)
+    assert our_fees(run.fills, "zero").sum() == 0.0            # zero means no fees at all
+    assert our_fees(run.fills, "no_sec31").sum() == pytest.approx(0.60)
     assert our_fees(run.fills, "iex_tier2").iloc[0] == pytest.approx(0.22)
+
+
+def test_unknown_market_center_raises(tmp_path):
+    write_run(tmp_path)
+    fills = find_runs(tmp_path)[0].fills.copy()
+    fills.loc[1, "MarketCenter"] = "XNAS"                      # alias: fine
+    assert our_fees(fills).iloc[1] == pytest.approx(0.30 + 100 * 580.05 * 27.80e-6)
+    fills.loc[1, "MarketCenter"] = "ARCA"                      # not in our fee table
+    with pytest.raises(ValueError, match="unknown market center"):
+        our_fees(fills)
 
 
 def test_entry_to_fill_ignores_unfilled(tmp_path):
