@@ -45,12 +45,17 @@ def test_events_and_outcomes():
     assert ev["lag_us"].iloc[:2].tolist() == [200.0, 600.0]
     assert ev["fast"].iloc[:2].tolist() == [True, False]
     assert ev["crossed"].tolist() == [True, False, False, False, False]
+    assert ev["locked"].tolist() == [False] * 5
     assert ev["iex_exposed_px"].iloc[0] == P(500.04) and ev["move_ticks"].iloc[0] == 3
     assert int(ev["t_resp_ns"].iloc[0]) == T0 + 1 * MS + 200 * US   # exact ns
 
     s = summarize(ev)
     assert s["events"] == 5 and s["outcome_responded"] == 2 and s["fast_share_of_responses"] == 0.5
-    assert np.isclose(s["lag_us_p50"], 400.0)
+    # Kaplan-Meier: censored events stay in the risk set, so the median is 600, not the
+    # conditional 400 you get by dropping the slow ones
+    assert np.isclose(s["cond_lag_us_p50"], 400.0)
+    assert np.isclose(s["km_lag_us_p50"], 600.0)
+    assert np.isclose(s["still_stale_at_L0"], 2 / 3)     # at 350µs one of three at risk had left
 
 
 def test_min_move_and_window():
@@ -63,8 +68,49 @@ def test_attribution_and_fast_slow_table():
     labelled = pd.DataFrame({"seq": [11, 11, 12], "label": ["dlimit_adjust", "add", "cancel"]})
     ev = attribute(find_events(NASDAQ, IEX), labelled)
     assert ev["resp_label"].iloc[:2].tolist() == ["dlimit_adjust", "cancel"]
-    assert ev["resp_group"].iloc[0] == "IEX D-Limit reprice"
+    assert ev["resp_group"].iloc[0] == "IEX D-Limit reprice (batch)"
     t = fast_slow_table(ev)
-    assert t.loc["IEX D-Limit reprice", "< 350µs"] == 1.0
+    assert t.loc["IEX D-Limit reprice (batch)", "0 to < 350µs"] == 1.0
     assert t.loc["cancel", "≥ 350µs"] == 1.0
     assert fast_slow_table(find_events(NASDAQ, IEX)).empty            # no labels: no table
+
+
+def test_predictive_reprice_gives_negative_lag():
+    """IEX leaves the stale price 50µs *before* NASDAQ moves (the Signal predicted it)."""
+    nas = bbo("NASDAQ", [(0, P(500.05), P(500.06), 1), (1 * MS, P(500.02), P(500.06), 2)])
+    iex = bbo("IEX", [(0, P(500.04), P(500.07), 1), (1 * MS - 50 * US, P(500.01), P(500.07), 2)])
+    ev = find_events(nas, iex)
+    assert len(ev) == 1 and ev.loc[0, "ref"] == "pre"
+    assert ev.loc[0, "lag_us"] == -50.0 and ev.loc[0, "early"]
+    assert ev.loc[0, "speed"] == "before NASDAQ (< 0)"
+    assert find_events(nas, iex, pre_window_us=0).empty   # the old definition missed it entirely
+
+
+def test_repeat_exposure_is_flagged():
+    """NASDAQ falls twice in 20µs while IEX sits at 500.04: the second move is a repeat."""
+    nas = bbo("NASDAQ", [(0, P(500.05), P(500.06), 1), (1 * MS, P(500.03), P(500.06), 2),
+                         (1 * MS + 20 * US, P(500.02), P(500.06), 3)])
+    iex = bbo("IEX", [(0, P(500.04), P(500.07), 1), (1 * MS + 400 * US, P(500.01), P(500.07), 2)])
+    ev = find_events(nas, iex)
+    assert ev["first_exposure"].tolist() == [True, False]
+    assert ev["lag_us"].tolist() == [400.0, 380.0]
+
+
+def test_same_timestamp_response_keeps_the_right_seq():
+    """At the same ns, seq 21 takes out the stale bid and seq 22 changes the ask:
+    the response must be seq 21."""
+    nas = bbo("NASDAQ", [(0, P(500.05), P(500.06), 1), (1 * MS, P(500.02), P(500.03), 2)])
+    iex = bbo("IEX", [(0, P(500.04), P(500.07), 1),
+                      (1 * MS + 500 * US, P(500.01), P(500.07), 21),
+                      (1 * MS + 500 * US, P(500.01), P(500.08), 22)])
+    ev = find_events(nas, iex)
+    assert int(ev.loc[0, "resp_seq"]) == 21
+    labelled = pd.DataFrame({"seq": [21, 22], "label": ["execute", "add"]})
+    assert attribute(ev, labelled).loc[0, "resp_label"] == "execute"
+
+
+def test_locked_is_not_crossed():
+    nas = bbo("NASDAQ", [(0, P(500.05), P(500.06), 1), (1 * MS, P(500.03), P(500.04), 2)])
+    iex = bbo("IEX", [(0, P(500.04), P(500.07), 1), (2 * MS, P(500.01), P(500.07), 2)])
+    ev = find_events(nas, iex)
+    assert ev.loc[0, "locked"] and not ev.loc[0, "crossed"]   # IEX bid 500.04 == NASDAQ ask 500.04

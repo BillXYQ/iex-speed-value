@@ -40,7 +40,7 @@ A D-Limit adjustment should look like this in DEEP+ (all testable):
 
 1. **Modify, price less aggressive by moving to exactly one tick beyond a price level**, usually the NBB−1¢ for bids (NBO+1¢ for asks), with **priority reset** (flag bit 0 = 0) and size unchanged.
 2. **Batched**: every D-Limit order on that side at or through the unstable level is adjusted by the same determination, so several order IDs get modified **at the same `ts_exch_ns`**. A user's own replace is usually one order at a time.
-3. **Early relative to NASDAQ**: the CQI predicts the move, so the adjustment happens just *before* or right at the NASDAQ/NBBO change. A user reacting to a NASDAQ change goes through the **350 µs inbound speed bump**, so a user action cannot hit IEX's book until ≥ 350 µs + reaction time after the NASDAQ change. System actions are not delayed.
+3. **Early relative to NASDAQ**: the CQI predicts the move, so the adjustment happens just *before* or right at the NASDAQ/NBBO change (negative or small lags; `quote_lags.py` reads IEX's quote 1 ms before the move so these are not dropped). A user reacting to *this* NASDAQ change goes through the **350 µs inbound speed bump** and cannot arrive sooner. **But this is only an upper bound on IEX's share**: a user reacting to an earlier signal elsewhere (ES futures, NYSE Arca as SPY's listing venue, Cboe) can send a cancel before NASDAQ moves and have it land inside the 350 µs window. Timing is therefore a check on the fingerprints, not a separate proof.
 4. **Follow-up 10 ms later** (opt-in users only): a Modify back to the NBB/NBO (more aggressive) or a Delete on the same Order ID about 10 ms after the adjustment.
 5. Display-price sliding is the other system reprice. It is distinguishable because it never makes a resting displayed order less aggressive.
 
@@ -54,9 +54,10 @@ User actions, by contrast:
 | Label | Rule (first match wins) |
 |---|---|
 | `add`, `execute`, `clear` | As on the feed |
-| `dlimit_adjust` | Modify, price less aggressive, size unchanged, priority reset, and (batch of ≥ 2 same-side such modifies at the same `ts_exch_ns` **or** new price = NBB−1¢ / NBO+1¢ just before) |
-| `dlimit_optin_reprice` | Modify, price more aggressive, 10 ms (± 1 ms) after a `dlimit_adjust` of the same order life |
-| `dlimit_optin_cancel` | Delete 10 ms (± 1 ms) after a `dlimit_adjust` of the same order life |
+| `dlimit_adjust` (high confidence) | Modify, price less aggressive, size unchanged, priority reset, part of a batch of ≥ 2 same-side such modifies within `batch_window_ns` (default 0 = same timestamp) |
+| `dlimit_adjust_single` (low confidence) | Same move, not in a batch, but new price = NBB−1¢ / NBO+1¢ just before. A market maker's own cancel/replace one tick back looks identical, so report this tier separately |
+| `dlimit_optin_reprice` | Modify, price more aggressive, 10 ms (± 1 ms) after a `dlimit_adjust(_single)` of the same order life |
+| `dlimit_optin_cancel` | Delete 10 ms (± 1 ms) after a `dlimit_adjust(_single)` of the same order life |
 | `partial_cancel` | Modify, size down, price unchanged |
 | `size_increase` | Modify, size up, price unchanged (reserve refill or user increment) |
 | `reprice_other` | Any other Modify with a price change (user replace, display-price sliding, or an unbatched D-Limit move) |
@@ -65,9 +66,15 @@ User actions, by contrast:
 
 Order IDs can be reused after a Delete (DEEP+ spec), so each `add` starts a new "life" of that ID.
 
-Sensitivity checks (`scripts/order_fates.py --no-batch`, `--no-nbbo`, `--optin-ms`, `--tol-ms`): report how many events move between labels.
+Sensitivity checks (`scripts/order_fates.py --no-batch`, `--no-nbbo`, `--batch-window-ns`, `--optin-ms`, `--tol-ms`): report how many events move between labels.
 
-Caveats: a user could mimic the D-Limit pattern; IEX and NASDAQ clocks need a documented comparability check before using the 350 µs timing test; NBB here means the NBBO built from our data (IEX + NASDAQ only), not the full SIP.
+Checks to run on the first real DEEP+ day, before trusting the labels:
+1. Does a user Cancel/Replace show up as a Modify on the same Order ID, or as Delete + Add?
+2. Does one Signal determination stamp all its modifies with the same `ts_exch_ns`, or a few hundred ns apart? If apart, set `--batch-window-ns` (e.g. 5–10 µs).
+3. The opt-in window: the rule counts 10 ms from the *latest* determination, and determinations can repeat (≥ 250 µs apart), so follow-ups may land later than 10 ms after the first adjustment. Plot the gap from `dlimit_adjust` to the next event on the same order and set `--optin-ms` / `--tol-ms` from the peak.
+4. Placebo: `quote_lags.py` writes `timing_by_group.csv`. If plain `cancel` responses also cluster under 350 µs, there is an earlier common signal or a clock offset.
+
+Caveats: a user could mimic the D-Limit pattern (hence the two tiers); IEX and NASDAQ clocks need a documented comparability check; NBB here means the NBBO built from our data (IEX + NASDAQ only), not the full SIP, so when Arca or Cboe is a tick better than NASDAQ a real D-Limit move can miss the one-tick test (it is missed, not mislabelled).
 
 ## 6. Other consequences for the project
 

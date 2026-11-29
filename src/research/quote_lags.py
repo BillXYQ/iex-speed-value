@@ -5,21 +5,34 @@ TAQ-derived quotes alike. With a labelled DEEP+ `orders` table (order_fates.
 label_events) each response is also attributed to the order event that caused it,
 joined on `seq` (the IEX bbo row carries the seq of the message that changed it).
 
-Event (per side): NASDAQ best bid falls by >= min_move ticks to b_new, and IEX's
-best bid just before t0 is above b_new, i.e. IEX is left alone at a stale, too-high
-bid p. Mirror image on the ask side (NASDAQ ask rises, IEX ask below it).
-`crossed` marks the subset where the stale IEX quote is takeable for a profit
-before fees (IEX bid >= NASDAQ ask, or IEX ask <= NASDAQ bid).
+Event (per side): NASDAQ best bid falls by >= min_move ticks to b_new, and IEX's best
+bid p is above b_new, i.e. IEX is left alone at a stale, too-high bid. Mirror image
+on the ask side (NASDAQ ask rises, IEX ask below it).
 
-Response: the first IEX bbo row at or after t0 where IEX's best price on that side
-has left p in the direction of the move (bid < p, ask > p) or the side is empty.
-Outcomes: responded; nasdaq_reverted (NASDAQ came back to p or beyond first);
-censored (no response within window_us); data_end (data ended inside the window).
+Reference time. IEX's Signal is predictive, so a D-Limit reprice can happen *before*
+the NASDAQ move. p is therefore taken from IEX's quote at t_ref = t0 - pre_window_us
+(`ref = "pre"`). If IEX was not exposed then but is just before t0, p is IEX's quote
+just before t0 and the search starts at t0 (`ref = "t0"`, the original definition).
+Lags are measured from t0 and can be negative (IEX left before NASDAQ moved).
 
-Builds on Aditi's research/quote_lags.py (same event idea); differences: the
-response must leave the exposed price, NASDAQ reverts are separated, same-ns ties
-are kept and flagged rather than dropped, and responses can be attributed to order
-events. Cross-venue lags depend on how well the two exchanges' clocks agree.
+Response: the first IEX bbo row after the reference time where IEX's best price on
+that side has left p in the direction of the move (bid < p, ask > p) or the side is
+empty. Rows sharing a timestamp are scanned in seq order, so the response seq is the
+message that actually moved the quote. Outcomes: responded; nasdaq_reverted (NASDAQ
+came back to p or beyond first); censored (no response within window_us after t0);
+data_end (data ended inside the window).
+
+Flags: `first_exposure` is False when NASDAQ was already through p before this move
+(a repeat of an earlier event on the same stale quote). `locked` / `crossed`: the
+stale IEX quote equals / is strictly through the NASDAQ opposite side (only crossed
+is takeable for a profit before fees).
+
+Statistics: `survival` is a Kaplan-Meier curve of "IEX still at the stale price"
+against time since t0, treating reverts, window ends and data ends as censoring, so
+quantiles are not biased toward fast responses by dropping the slow ones.
+
+Builds on Aditi's research/quote_lags.py (same event idea). Cross-venue lags depend
+on how well the two exchanges' clocks agree.
 """
 
 from __future__ import annotations
@@ -35,102 +48,122 @@ SPEED_BUMP_US = 350
 
 # order-event labels grouped for reporting (order_fates.LABELS)
 LABEL_GROUP = {
-    "dlimit_adjust": "IEX D-Limit reprice", "dlimit_optin_reprice": "IEX D-Limit reprice",
-    "dlimit_optin_cancel": "IEX D-Limit opt-in cancel",
+    "dlimit_adjust": "IEX D-Limit reprice (batch)",
+    "dlimit_adjust_single": "IEX D-Limit reprice? (single, low confidence)",
+    "dlimit_optin_reprice": "IEX D-Limit opt-in",
+    "dlimit_optin_cancel": "IEX D-Limit opt-in",
     "cancel": "cancel", "partial_cancel": "cancel",
     "reprice_other": "other reprice", "modify_other": "other reprice", "size_increase": "other reprice",
     "execute": "executed (sniped)", "clear": "book cleared", "add": "other",
 }
 
+SPEED_BUCKETS = ["before NASDAQ (< 0)", "0 to < 350µs", "≥ 350µs"]
 
-def _arrays(bbo: pd.DataFrame):
-    b = bbo.sort_values(["ts_exch_ns", "seq"], kind="stable").drop_duplicates("ts_exch_ns", keep="last")
+
+def _arrays(bbo: pd.DataFrame, dedupe: bool):
+    """Sorted arrays. dedupe=True keeps only the last row per timestamp (state after
+    all messages at that ns); used for NASDAQ, where same-ns intermediate states would
+    create spurious moves. IEX keeps every row so responses get the right seq."""
+    b = bbo.sort_values(["ts_exch_ns", "seq"], kind="stable")
+    if dedupe:
+        b = b.drop_duplicates("ts_exch_ns", keep="last")
     f = lambda c: b[c].astype("Float64").to_numpy(dtype="float64", na_value=np.nan)  # noqa: E731
     return b["ts_exch_ns"].to_numpy("int64"), f("bid_px"), f("ask_px"), b["seq"].to_numpy("int64")
 
 
 def find_events(nasdaq_bbo: pd.DataFrame, iex_bbo: pd.DataFrame, *, min_move_ticks: int = 1,
-                window_us: float = 5_000, start_ns: int | None = None,
-                end_ns: int | None = None) -> pd.DataFrame:
+                window_us: float = 5_000, pre_window_us: float = 1_000,
+                start_ns: int | None = None, end_ns: int | None = None) -> pd.DataFrame:
     """One row per (NASDAQ move, side) that leaves an IEX quote exposed."""
-    nts, nbid, nask, _ = _arrays(nasdaq_bbo)
-    its, ibid, iask, iseq = _arrays(iex_bbo)
-    win = int(window_us * US)
+    nts, nbid, nask, _ = _arrays(nasdaq_bbo, dedupe=True)
+    its, ibid, iask, iseq = _arrays(iex_bbo, dedupe=False)
+    win, pre = int(window_us * US), int(pre_window_us * US)
     mv = min_move_ticks * TICK
     rows = []
     for side in ("bid", "ask"):
         npx = nbid if side == "bid" else nask
         ipx = ibid if side == "bid" else iask
         sgn = -1 if side == "bid" else 1          # direction of the NASDAQ move that exposes IEX
-        old, new = npx[:-1], npx[1:]
         with np.errstate(invalid="ignore"):
-            moved = sgn * (new - old) >= mv
+            moved = sgn * (npx[1:] - npx[:-1]) >= mv
         idx = np.flatnonzero(moved) + 1
         if start_ns is not None:
             idx = idx[nts[idx] >= start_ns]
         if end_ns is not None:
             idx = idx[nts[idx] < end_ns]
-        # IEX state strictly before t0
-        j = np.searchsorted(its, nts[idx], side="left") - 1
-        keep = j >= 0
-        idx, j = idx[keep], j[keep]
-        p = ipx[j]
-        with np.errstate(invalid="ignore"):
-            exposed = sgn * (npx[idx] - p) > 0     # IEX bid above new NASDAQ bid / ask below new ask
-        for i, jj, px in zip(idx[exposed], j[exposed], p[exposed]):
+        for i in idx:
             t0 = int(nts[i])
+            new, old = npx[i], npx[i - 1]
+            # IEX quote at t_ref (inclusive) and just before t0
+            j_ref = np.searchsorted(its, t0 - pre, side="right") - 1
+            j_now = np.searchsorted(its, t0, side="left") - 1
+            p_ref = ipx[j_ref] if j_ref >= 0 else np.nan
+            p_now = ipx[j_now] if j_now >= 0 else np.nan
+            if pre > 0 and not np.isnan(p_ref) and sgn * (new - p_ref) > 0:
+                ref, px, k = "pre", p_ref, j_ref + 1
+            elif not np.isnan(p_now) and sgn * (new - p_now) > 0:
+                ref, px, k = "t0", p_now, j_now + 1
+            else:
+                continue
             other = nask[i] if side == "bid" else nbid[i]
-            crossed = (px >= other) if side == "bid" else (px <= other)
-            # response: first IEX row at/after t0 that left p in the move's direction (or empty side)
-            k = jj + 1
-            t_resp, seq_resp, outcome = None, None, None
-            n_end = np.searchsorted(nts, t0 + win, side="right")
-            # first time NASDAQ returns to p or beyond (revert), after t0
-            nn = np.arange(i + 1, n_end)
-            with np.errstate(invalid="ignore"):
-                rev = nn[sgn * (npx[nn] - px) <= 0]
-            t_rev = int(nts[rev[0]]) if len(rev) else None
+            through = sgn * (other - px)               # > 0 crossed, == 0 locked (in price units)
+            first = bool(not (sgn * (old - px) > 0))   # NASDAQ was not already through p
+
+            t_resp = seq_resp = None
             while k < len(its) and its[k] <= t0 + win:
                 v = ipx[k]
                 if np.isnan(v) or sgn * (v - px) > 0:
                     t_resp, seq_resp = int(its[k]), int(iseq[k])
                     break
                 k += 1
-            if t_rev is not None and (t_resp is None or t_rev < t_resp):
-                outcome, t_resp, seq_resp = "nasdaq_reverted", None, None
-            elif t_resp is not None:
-                outcome = "responded"
-            elif len(its) == 0 or its[-1] < t0 + win:
-                outcome = "data_end"
+            # first time NASDAQ returns to p or beyond after t0 (only matters if IEX had not left yet)
+            n_end = np.searchsorted(nts, t0 + win, side="right")
+            nn = np.arange(i + 1, n_end)
+            with np.errstate(invalid="ignore"):
+                rev = nn[sgn * (npx[nn] - px) <= 0]
+            t_rev = int(nts[rev[0]]) if len(rev) else None
+            data_end = len(its) == 0 or its[-1] < t0 + win
+            if t_resp is not None and (t_rev is None or t_resp <= t_rev):
+                outcome, t_stop = "responded", t_resp
+            elif t_rev is not None:
+                outcome, t_stop, t_resp, seq_resp = "nasdaq_reverted", t_rev, None, None
+            elif data_end:
+                outcome, t_stop = "data_end", max(int(its[-1]) if len(its) else t0, t0)
             else:
-                outcome = "censored"
+                outcome, t_stop = "censored", t0 + win
             rows.append(dict(
-                t0_ns=t0, side=side, nasdaq_old_px=int(npx[i - 1]), nasdaq_new_px=int(npx[i]),
-                move_ticks=int(abs(npx[i] - npx[i - 1]) // TICK), iex_exposed_px=int(px),
-                crossed=bool(crossed), outcome=outcome,
-                t_resp_ns=t_resp, resp_seq=seq_resp,
+                t0_ns=t0, side=side, ref=ref, nasdaq_old_px=int(old), nasdaq_new_px=int(new),
+                move_ticks=int(abs(new - old) // TICK), iex_exposed_px=int(px),
+                first_exposure=first, locked=bool(through == 0), crossed=bool(through > 0),
+                outcome=outcome, t_resp_ns=t_resp, resp_seq=seq_resp,
                 lag_us=(t_resp - t0) / US if t_resp is not None else np.nan,
+                time_us=(t_stop - t0) / US,   # response or censoring time, for survival
             ))
-    ev = pd.DataFrame(rows, columns=["t0_ns", "side", "nasdaq_old_px", "nasdaq_new_px", "move_ticks",
-                                     "iex_exposed_px", "crossed", "outcome", "t_resp_ns", "resp_seq",
-                                     "lag_us"])
+    cols = ["t0_ns", "side", "ref", "nasdaq_old_px", "nasdaq_new_px", "move_ticks", "iex_exposed_px",
+            "first_exposure", "locked", "crossed", "outcome", "t_resp_ns", "resp_seq", "lag_us", "time_us"]
+    ev = pd.DataFrame(rows, columns=cols)
     # build nullable-int columns straight from Python ints: a DataFrame column of ints + None
     # is inferred as float64, which rounds ns timestamps
     for c in ("t_resp_ns", "resp_seq"):
         ev[c] = pd.array([r[c] for r in rows], dtype="Int64")
     ev["tie"] = ev["lag_us"] == 0
+    ev["early"] = ev["lag_us"] < 0
     ev["fast"] = ev["lag_us"] < SPEED_BUMP_US
+    speed = np.select([ev["lag_us"] < 0, ev["lag_us"] < SPEED_BUMP_US, ev["lag_us"] >= SPEED_BUMP_US],
+                      SPEED_BUCKETS, default="")
+    ev["speed"] = pd.Categorical(np.where(speed == "", None, speed), categories=SPEED_BUCKETS)
     return ev.sort_values(["t0_ns", "side"], kind="stable").reset_index(drop=True)
 
 
 def attribute(events: pd.DataFrame, labelled_orders: pd.DataFrame) -> pd.DataFrame:
     """Add resp_label / resp_group from the IEX order event(s) with the response seq.
 
-    One message can produce several order rows (e.g. a batch at the same seq is not
-    possible, but a clear is); the most informative label wins.
+    One message can produce several order rows (e.g. a clear); the most informative
+    label wins.
     """
-    rank = ["execute", "dlimit_adjust", "dlimit_optin_cancel", "dlimit_optin_reprice", "cancel",
-            "partial_cancel", "reprice_other", "size_increase", "modify_other", "clear", "add"]
+    rank = ["execute", "dlimit_adjust", "dlimit_adjust_single", "dlimit_optin_cancel",
+            "dlimit_optin_reprice", "cancel", "partial_cancel", "reprice_other", "size_increase",
+            "modify_other", "clear", "add"]
     o = labelled_orders[["seq", "label"]].copy()
     o["r"] = o["label"].astype(str).map({k: i for i, k in enumerate(rank)})
     best = o.sort_values("r").drop_duplicates("seq")[["seq", "label"]].rename(
@@ -142,31 +175,93 @@ def attribute(events: pd.DataFrame, labelled_orders: pd.DataFrame) -> pd.DataFra
     return out
 
 
+def survival(events: pd.DataFrame) -> pd.DataFrame:
+    """Kaplan-Meier estimate of P(IEX still at the stale price at time t after t0).
+
+    Responses are 'deaths' at lag_us; reverts, window ends and data ends are censored
+    at time_us. Returns columns time_us, at_risk, responded, survival (step function).
+    """
+    if events.empty:
+        return pd.DataFrame(columns=["time_us", "at_risk", "responded", "survival"])
+    t = events["time_us"].to_numpy(float)
+    d = (events["outcome"] == "responded").to_numpy()
+    order = np.argsort(t, kind="stable")
+    t, d = t[order], d[order]
+    times = np.unique(t[d])
+    at_risk = len(t) - np.searchsorted(t, times, side="left")
+    deaths = np.array([int(((t == x) & d).sum()) for x in times])
+    s = np.cumprod(1 - deaths / at_risk)
+    return pd.DataFrame({"time_us": times, "at_risk": at_risk, "responded": deaths, "survival": s})
+
+
+def survival_at(km: pd.DataFrame, t_us) -> np.ndarray:
+    """Survival probability at the given times (1 before the first response)."""
+    t_us = np.atleast_1d(np.asarray(t_us, float))
+    if km.empty:
+        return np.ones_like(t_us)
+    i = np.searchsorted(km["time_us"].to_numpy(), t_us, side="right") - 1
+    return np.where(i >= 0, km["survival"].to_numpy()[np.maximum(i, 0)], 1.0)
+
+
+def km_quantile(km: pd.DataFrame, q: float) -> float:
+    """Time by which a share q of stale quotes has been removed (NaN if not reached)."""
+    hit = km[km["survival"] <= 1 - q + 1e-12]
+    return float(hit["time_us"].iloc[0]) if len(hit) else np.nan
+
+
 def summarize(events: pd.DataFrame) -> dict:
     r = events[events["outcome"] == "responded"]
-    lag = r["lag_us"].to_numpy()
-    q = (lambda x: float(np.quantile(lag, x))) if len(lag) else (lambda x: np.nan)
+    km = survival(events)
     out = {
         "events": int(len(events)),
+        "first_exposure_events": int(events["first_exposure"].sum()),
+        "locked_events": int(events["locked"].sum()),
         "crossed_events": int(events["crossed"].sum()),
         **{f"outcome_{k}": int(v) for k, v in events["outcome"].value_counts().items()},
         "responded_share": float(len(r) / len(events)) if len(events) else np.nan,
-        "lag_us_p10": q(0.10), "lag_us_p25": q(0.25), "lag_us_p50": q(0.50),
-        "lag_us_p75": q(0.75), "lag_us_p90": q(0.90),
+        # Kaplan-Meier quantiles: not biased by dropping slow (censored) events
+        **{f"km_lag_us_p{int(q * 100)}": km_quantile(km, q) for q in (0.10, 0.25, 0.50, 0.75, 0.90)},
+        # share of stale quotes still there when a taker with reaction latency L arrives (L + 350µs)
+        **{f"still_stale_at_L{L}": float(survival_at(km, L + SPEED_BUMP_US)[0]) for L in (0, 100, 350, 1000)},
+        "early_share_of_responses": float(r["early"].mean()) if len(r) else np.nan,
         "fast_share_of_responses": float(r["fast"].mean()) if len(r) else np.nan,
         "tie_share_of_responses": float(r["tie"].mean()) if len(r) else np.nan,
+        # conditional on responding (biased toward fast; kept for comparison only)
+        "cond_lag_us_p50": float(r["lag_us"].median()) if len(r) else np.nan,
     }
     return out
 
 
 def fast_slow_table(events: pd.DataFrame) -> pd.DataFrame:
-    """Q2 table: who moved the exposed quote, for responses < 350µs vs >= 350µs."""
+    """Q2 table: who moved the exposed quote, by speed bucket (shares within each bucket)."""
     if "resp_group" not in events:
         return pd.DataFrame()
     r = events[(events["outcome"] == "responded") & events["resp_group"].notna()]
     if r.empty:
         return pd.DataFrame()
-    r = r.assign(speed=np.where(r["fast"], "< 350µs", "≥ 350µs"))
     t = pd.crosstab(r["resp_group"], r["speed"], normalize="columns")
+    t = t.reindex(columns=[c for c in SPEED_BUCKETS if c in t.columns])
     t["n_all"] = r["resp_group"].value_counts()
     return t.sort_values("n_all", ascending=False)
+
+
+def timing_by_group(events: pd.DataFrame) -> pd.DataFrame:
+    """Lag distribution per responder type (placebo check for the 350µs argument).
+
+    If plain cancels also pile up below 350µs, customers are reacting to something
+    earlier than this NASDAQ move (ES futures, Arca, Cboe) or the clocks are off, so
+    "fast" cannot be read as "IEX-initiated".
+    """
+    if "resp_group" not in events:
+        return pd.DataFrame()
+    r = events[(events["outcome"] == "responded") & events["resp_group"].notna()]
+    if r.empty:
+        return pd.DataFrame()
+    g = r.groupby("resp_group")["lag_us"]
+    t = pd.DataFrame({
+        "n": g.size(),
+        "p25_us": g.quantile(0.25), "p50_us": g.median(), "p75_us": g.quantile(0.75),
+        "share_before_nasdaq": g.apply(lambda x: float((x < 0).mean())),
+        "share_under_350us": g.apply(lambda x: float((x < SPEED_BUMP_US).mean())),
+    })
+    return t.sort_values("n", ascending=False)

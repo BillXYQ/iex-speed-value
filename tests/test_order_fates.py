@@ -69,7 +69,7 @@ def test_labels_with_batch_and_nbbo():
         "dlimit_adjust", "dlimit_adjust",
         "dlimit_optin_reprice", "dlimit_optin_cancel",
         "partial_cancel",
-        "dlimit_adjust",          # single move one tick beyond the NBO
+        "dlimit_adjust_single",   # single move one tick beyond the NBO: low confidence
         "execute", "execute",
         "cancel",
         "add", "size_increase",
@@ -80,7 +80,7 @@ def test_labels_with_batch_and_nbbo():
 
 
 def test_sensitivity_switches():
-    lab = label_events(scenario(), None)  # batch test only
+    lab = label_events(scenario(), None)  # batch test only: no low-confidence tier
     assert lab.loc[9, "label"] == "reprice_other"
     assert lab.loc[4, "label"] == "dlimit_adjust"
 
@@ -112,8 +112,10 @@ def test_order_lives():
     o4 = lives.loc[(4, 1)]
     assert o4["end_reason"] == "cancel" and o4["n_partial_cancel"] == 1
 
+    assert lives.loc[(3, 1), "n_dlimit_single"] == 1 and lives.loc[(3, 1), "dlimit_touch"] == "dlimit_single_only"
     s = fate_summary(lives.reset_index())
-    assert s.loc["All", "dlimit_adjusted"] == 3 and s.loc["All", "not_adjusted"] == 2
+    assert s.loc["All", "dlimit_batch"] == 2 and s.loc["All", "dlimit_single_only"] == 1
+    assert s.loc["All", "not_adjusted"] == 2
 
 
 def test_open_orders_run_to_session_end():
@@ -121,3 +123,13 @@ def test_open_orders_run_to_session_end():
     lives = order_lives(label_events(df), session_end_ns=T0 + 100 * MS)
     assert (lives["end_reason"] == "open").all()
     assert (lives["lifetime_us"] == 100_000.0).all()
+
+
+def test_batch_window_groups_near_simultaneous_moves():
+    """If one Signal determination stamps its modifies a few hundred ns apart,
+    exact-timestamp grouping misses the batch; a small window catches it."""
+    df = scenario()
+    df.loc[5, "ts_exch_ns"] = df.loc[4, "ts_exch_ns"] + 300          # second modify 300 ns later
+    assert label_events(df).loc[[4, 5], "label"].astype(str).tolist() == ["reprice_other"] * 2
+    lab = label_events(df, batch_window_ns=1_000)
+    assert lab.loc[[4, 5], "label"].astype(str).tolist() == ["dlimit_adjust"] * 2
