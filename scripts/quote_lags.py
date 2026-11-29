@@ -2,12 +2,14 @@
 """Q1/Q2: IEX's response to NASDAQ moves that leave an IEX quote exposed, for one day.
 
   python3 scripts/quote_lags.py --date 20250303 [--min-move 1] [--window-us 5000]
+      [--pre-window-us 1000] [--batch-window-ns 0]
 
 Reads {parsed_data_dir}/{nasdaq,iex}/DATE/SPY_bbo.parquet. If the IEX DEEP+
 SPY_orders.parquet exists, responses are attributed to order events (D-Limit
 reprice / cancel / execution ...) via src/research/order_fates.py. Writes
   {parsed_data_dir}/quote_lags/DATE/events.parquet                (gitignored)
-  results/quote_lags_DATE/summary.md, summary.json, fast_slow.csv, lag_histogram.png
+  results/quote_lags_DATE_minN/summary.md, summary.json, fast_slow.csv, timing_by_group.csv,
+  lag_histogram.png, stale_quote_survival.png
 """
 
 from __future__ import annotations
@@ -24,31 +26,27 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
 from src.research.nbbo import build_nbbo  # noqa: E402
 from src.research.order_fates import label_events  # noqa: E402
-from src.research.quote_lags import SPEED_BUMP_US, attribute, fast_slow_table, find_events, summarize  # noqa: E402
+from src.research.quote_lags import (SPEED_BUMP_US, attribute, fast_slow_table, find_events,  # noqa: E402
+                                     summarize, survival, timing_by_group)
 from src.research.schema import load_table, validate_bbo, validate_orders  # noqa: E402
 
 NY = ZoneInfo("America/New_York")
 BLUE, TEXT, TEXT2, GRID = "#257de0", "#191919", "#666666", "#e5e5e5"
 
 
-def plot_hist(lags_us: np.ndarray, window_us: float, path: Path, title: str) -> None:
-    fig, ax = plt.subplots(figsize=(7.5, 3.8), dpi=150)
-    lo = max(1.0, float(np.nanmin(lags_us[lags_us > 0])) if (lags_us > 0).any() else 1.0)
-    bins = np.logspace(np.log10(lo), np.log10(window_us), 60)
-    ax.hist(lags_us[lags_us > 0], bins=bins, color=BLUE, edgecolor="white", linewidth=0.5)
-    ax.set_xscale("log")
+def _style(ax, title, xlabel, ylabel):
     ax.axvline(SPEED_BUMP_US, color=TEXT2, linewidth=1, linestyle="--")
-    ax.text(SPEED_BUMP_US / 1.08, ax.get_ylim()[1] * 0.97, "350µs speed bump", color=TEXT2, fontsize=9,
-            va="top", ha="right")
+    ax.axvline(0, color=GRID, linewidth=1)
     ax.set_title(title, loc="left", color=TEXT, fontsize=12, pad=10)
-    ax.set_xlabel("lag from NASDAQ move to IEX quote leaving the stale price (µs, log scale)", color=TEXT2)
-    ax.set_ylabel("events", color=TEXT2)
+    ax.set_xlabel(xlabel, color=TEXT2)
+    ax.set_ylabel(ylabel, color=TEXT2)
     ax.grid(True, axis="y", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     for s in ("top", "right"):
@@ -56,6 +54,38 @@ def plot_hist(lags_us: np.ndarray, window_us: float, path: Path, title: str) -> 
     for s in ("left", "bottom"):
         ax.spines[s].set_color(GRID)
     ax.tick_params(colors=TEXT2)
+
+
+def plot_hist(lags_us: np.ndarray, pre_us: float, window_us: float, path: Path, title: str) -> None:
+    """Lag histogram on a symmetric log axis, so negative lags (IEX moved first) show."""
+    fig, ax = plt.subplots(figsize=(7.5, 3.8), dpi=150)
+    neg = -np.logspace(np.log10(max(pre_us, 11)), 1, 15)
+    pos = np.logspace(1, np.log10(window_us), 45)
+    bins = np.unique(np.r_[neg, np.linspace(-10, 10, 5), pos])
+    ax.hist(lags_us, bins=bins, color=BLUE, edgecolor="white", linewidth=0.5)
+    ax.set_xscale("symlog", linthresh=10)
+    ax.text(SPEED_BUMP_US / 1.08, ax.get_ylim()[1] * 0.97, "350µs speed bump", color=TEXT2, fontsize=9,
+            va="top", ha="right")
+    sub = (f"responses: {len(lags_us):,}; before NASDAQ (lag < 0): {np.mean(lags_us < 0):.1%}; "
+           f"same ns (lag = 0): {np.mean(lags_us == 0):.1%}")
+    _style(ax, title, "lag from NASDAQ move to IEX leaving the stale price (µs, symmetric log)", "events")
+    ax.text(0, 1.0, sub, transform=ax.transAxes, color=TEXT2, fontsize=8, va="bottom")
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
+def plot_survival(km, pre_us: float, window_us: float, path: Path, title: str) -> None:
+    """Kaplan-Meier: share of exposed IEX quotes still at the stale price t µs after t0."""
+    fig, ax = plt.subplots(figsize=(7.5, 3.8), dpi=150)
+    x = np.r_[-pre_us, km["time_us"].to_numpy(), window_us]
+    y = np.r_[1.0, km["survival"].to_numpy(), km["survival"].to_numpy()[-1] if len(km) else 1.0]
+    ax.step(x, y, where="post", color=BLUE, linewidth=2)
+    ax.set_xscale("symlog", linthresh=10)
+    ax.set_ylim(0, 1.02)
+    _style(ax, title, "time since the NASDAQ move (µs, symmetric log)", "share still stale")
+    ax.text(SPEED_BUMP_US * 1.08, 0.97, "350µs: earliest a\nzero-latency taker arrives", color=TEXT2,
+            fontsize=8, va="top")
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
@@ -66,6 +96,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--date", required=True, help="YYYYMMDD")
     p.add_argument("--min-move", type=int, default=1, help="minimum NASDAQ move in ticks (cents)")
     p.add_argument("--window-us", type=float, default=5_000)
+    p.add_argument("--pre-window-us", type=float, default=1_000,
+                   help="look this far before the NASDAQ move for IEX's quote (catches predictive reprices)")
+    p.add_argument("--batch-window-ns", type=int, default=0, help="D-Limit batch grouping window")
     a = p.parse_args(argv)
 
     d = dt.datetime.strptime(a.date, "%Y%m%d").date()
@@ -79,10 +112,10 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(f"{venue} bbo failed validation; stopping")
         books[venue] = b
 
-    lo = int(dt.datetime.combine(d, dt.time(9, 30), NY).timestamp() * 1e9)
-    hi = int(dt.datetime.combine(d, dt.time(16, 0), NY).timestamp() * 1e9)
-    ev = find_events(books["nasdaq"], books["iex"], min_move_ticks=a.min_move,
-                     window_us=a.window_us, start_ns=lo, end_ns=hi)
+    lo = pd.Timestamp.combine(d, dt.time(9, 30)).tz_localize(NY).value
+    hi = pd.Timestamp.combine(d, dt.time(16, 0)).tz_localize(NY).value
+    ev = find_events(books["nasdaq"], books["iex"], min_move_ticks=a.min_move, window_us=a.window_us,
+                     pre_window_us=a.pre_window_us, start_ns=lo, end_ns=hi)
 
     orders_path = parsed / "iex" / a.date / "SPY_orders.parquet"
     attributed = orders_path.exists()
@@ -91,7 +124,8 @@ def main(argv: list[str] | None = None) -> None:
         rep = validate_orders(orders)
         print(f"iex orders: {len(orders):,} rows  validation: {rep}")
         if rep.ok:
-            lab = label_events(orders, build_nbbo([books["iex"], books["nasdaq"]]))
+            lab = label_events(orders, build_nbbo([books["iex"], books["nasdaq"]]),
+                               batch_window_ns=a.batch_window_ns)
             ev = attribute(ev, lab)
         else:
             attributed = False
@@ -102,29 +136,39 @@ def main(argv: list[str] | None = None) -> None:
 
     res = config.results_dir() / f"quote_lags_{a.date}_min{a.min_move}"
     res.mkdir(parents=True, exist_ok=True)
-    s = summarize(ev)
-    s_crossed = summarize(ev[ev["crossed"]])
-    (res / "summary.json").write_text(json.dumps({"all": s, "crossed": s_crossed}, indent=2))
+    subsets = {"all events": ev, "first exposure only": ev[ev["first_exposure"]],
+               "crossed (takeable)": ev[ev["crossed"]]}
+    sums = {k: summarize(v) for k, v in subsets.items()}
+    (res / "summary.json").write_text(json.dumps(sums, indent=2))
     lags = ev.loc[ev["outcome"] == "responded", "lag_us"].to_numpy()
     if len(lags):
-        plot_hist(lags, a.window_us, res / "lag_histogram.png",
+        plot_hist(lags, a.pre_window_us, a.window_us, res / "lag_histogram.png",
                   f"IEX SPY {d}: response to NASDAQ moves ≥ {a.min_move}¢")
-    fs = fast_slow_table(ev)
+        plot_survival(survival(ev), a.pre_window_us, a.window_us, res / "stale_quote_survival.png",
+                      f"IEX SPY {d}: exposed quotes still stale after a NASDAQ move")
+    fs, tg = fast_slow_table(ev), timing_by_group(ev)
     if not fs.empty:
         fs.to_csv(res / "fast_slow.csv")
+        tg.to_csv(res / "timing_by_group.csv")
 
     def fmt(x):
         return f"{x:,.1f}" if isinstance(x, float) else f"{x:,}"
     lines = [f"# IEX response to NASDAQ moves, SPY {d}", "",
              f"Events: NASDAQ best bid falls (ask rises) by ≥ {a.min_move}¢ and leaves IEX's best bid (ask) "
-             f"above (below) it. Window {a.window_us:g} µs, 09:30–16:00 New York time. Lags use each "
-             "exchange's own timestamps; see src/research/quote_lags.py for definitions.", "",
-             "| | all events | crossed (takeable) |", "|---|---|---|"]
-    for k in s:
-        lines.append(f"| {k} | {fmt(s[k])} | {fmt(s_crossed.get(k, 0))} |")
+             f"above (below) it. IEX's quote is read {a.pre_window_us:g} µs before the move, so lags can be "
+             f"negative; window {a.window_us:g} µs; 09:30–16:00 New York time. Lags use each exchange's own "
+             "timestamps; see src/research/quote_lags.py. km_* = Kaplan-Meier (slow events not dropped); "
+             "cond_* = among responses only (biased fast).", "",
+             "| | " + " | ".join(subsets) + " |", "|---|" + "---|" * len(subsets)]
+    for k in sums["all events"]:
+        lines.append(f"| {k} | " + " | ".join(fmt(sums[n].get(k, 0)) for n in subsets) + " |")
     if not fs.empty:
-        lines += ["", "## Who moved the exposed quote (share of responses)", "",
-                  fs.to_markdown(floatfmt=".3f")]
+        lines += ["", "## Who moved the exposed quote (share of responses in each speed bucket)", "",
+                  fs.to_markdown(floatfmt=".3f"),
+                  "", "## Timing by responder (placebo: do plain cancels also come in under 350µs?)", "",
+                  tg.to_markdown(floatfmt=".2f"),
+                  "", "A fast share is an upper bound on IEX-initiated repricing: a customer reacting to an "
+                  "earlier signal elsewhere (ES, Arca, Cboe) can also arrive inside 350µs of this NASDAQ move."]
     elif not attributed:
         lines += ["", "No DEEP+ orders table for this day, so responses are not attributed."]
     (res / "summary.md").write_text("\n".join(lines) + "\n")

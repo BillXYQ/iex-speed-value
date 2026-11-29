@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
@@ -35,6 +37,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-nbbo", action="store_true", help="sensitivity: drop the one-tick-beyond-NBBO test")
     p.add_argument("--optin-ms", type=float, default=10.0)
     p.add_argument("--tol-ms", type=float, default=1.0)
+    p.add_argument("--batch-window-ns", type=int, default=0,
+                   help="group same-side D-Limit-like moves within this many ns into one batch")
     a = p.parse_args(argv)
 
     parsed = config.parsed_data_dir()
@@ -51,9 +55,9 @@ def main(argv: list[str] | None = None) -> None:
     nbbo = build_nbbo(bbos)
 
     lab = label_events(orders, nbbo, use_batch=not a.no_batch, use_nbbo=not a.no_nbbo,
-                       optin_ms=a.optin_ms, tol_ms=a.tol_ms)
+                       optin_ms=a.optin_ms, tol_ms=a.tol_ms, batch_window_ns=a.batch_window_ns)
     d = dt.datetime.strptime(a.date, "%Y%m%d").date()
-    close_ns = int(dt.datetime.combine(d, dt.time(16, 0), NY).timestamp() * 1e9)
+    close_ns = pd.Timestamp.combine(d, dt.time(16, 0)).tz_localize(NY).value
     lives = order_lives(lab, session_end_ns=close_ns)
     lives.to_parquet(day / "SPY_order_lives.parquet", index=False)
 
@@ -68,7 +72,8 @@ def main(argv: list[str] | None = None) -> None:
     (res / "summary.md").write_text(
         f"# Order fates, IEX SPY {d}\n\n"
         f"Best bid/offer used for the one-tick test: {best}. Batch test: {not a.no_batch}. "
-        f"NBBO test: {not a.no_nbbo}. Opt-in window: {a.optin_ms} ± {a.tol_ms} ms.\n\n"
+        f"NBBO test (low-confidence `dlimit_adjust_single`): {not a.no_nbbo}. Batch window: "
+        f"{a.batch_window_ns} ns. Opt-in window: {a.optin_ms} ± {a.tol_ms} ms.\n\n"
         f"## Event labels\n\n{counts.to_frame('events').to_markdown()}\n\n"
         f"## Order lives by end reason\n\n{fates.to_markdown()}\n")
     print(f"Wrote {res}")

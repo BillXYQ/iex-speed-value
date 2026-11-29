@@ -3,17 +3,21 @@
 Input is Aditi's DEEP+ `orders` table (docs/data_format.md), loaded with
 `schema.load_table`. The labelling rules follow docs/dlimit_identification.md:
 DEEP+ never says who changed an order, so D-Limit adjustments are inferred from
-their fingerprints (less aggressive move, priority reset, same-timestamp batches,
-one tick beyond the NBBO) and user actions are what is left.
+their fingerprints (less aggressive move, priority reset, same-side batches, one tick
+beyond the NBBO) and user actions are what is left. Two confidence tiers: a batch of
+same-side moves is strong evidence; a single order moving one tick behind the NBBO
+is weak evidence, because a market maker's own cancel/replace looks the same.
 
 Labels (first match wins):
   add, execute, clear              as on the feed
   dlimit_adjust                    modify; price less aggressive; size unchanged; priority
-                                   reset; and (same-side batch at the same ts_exch_ns, or
-                                   new price one tick beyond the NBB/NBO just before)
+                                   reset; part of a same-side batch of >= batch_min such
+                                   moves within batch_window_ns of each other (high confidence)
+  dlimit_adjust_single             same move, not in a batch, but the new price is one tick
+                                   beyond the NBB/NBO just before (low confidence)
   dlimit_optin_reprice             modify; price more aggressive; within optin_ms ± tol_ms
-                                   after a dlimit_adjust of the same order life
-  dlimit_optin_cancel              delete within optin_ms ± tol_ms after a dlimit_adjust
+                                   after a dlimit_adjust(_single) of the same order life
+  dlimit_optin_cancel              delete within optin_ms ± tol_ms after a dlimit_adjust(_single)
   partial_cancel                   modify; size down; price unchanged
   size_increase                    modify; size up; price unchanged (reserve refill or user)
   reprice_other                    any other modify with a price change (user replace,
@@ -33,7 +37,8 @@ TICK = PRICE_SCALE // 100  # one cent
 MS = 1_000_000
 
 LABELS = [
-    "add", "execute", "clear", "dlimit_adjust", "dlimit_optin_reprice", "dlimit_optin_cancel",
+    "add", "execute", "clear", "dlimit_adjust", "dlimit_adjust_single", "dlimit_optin_reprice",
+    "dlimit_optin_cancel",
     "partial_cancel", "size_increase", "reprice_other", "cancel", "modify_other",
 ]
 
@@ -60,12 +65,15 @@ def add_life_id(orders: pd.DataFrame) -> pd.DataFrame:
 
 
 def label_events(orders: pd.DataFrame, nbbo: pd.DataFrame | None = None, *,
-                 batch_min: int = 2, optin_ms: float = 10.0, tol_ms: float = 1.0,
-                 use_batch: bool = True, use_nbbo: bool = True) -> pd.DataFrame:
+                 batch_min: int = 2, batch_window_ns: int = 0, optin_ms: float = 10.0,
+                 tol_ms: float = 1.0, use_batch: bool = True, use_nbbo: bool = True) -> pd.DataFrame:
     """Return `orders` (in seq order) with `life` and `label` columns added.
 
     nbbo: optional table with ts_exch_ns, bid_px, ask_px (e.g. the IEX + NASDAQ
-    NBBO). Without it only the batch test can mark a dlimit_adjust.
+    NBBO). Without it only the batch test applies (no dlimit_adjust_single).
+    batch_window_ns: same-side candidate moves whose timestamps are within this gap of
+    the previous one form one batch (0 = identical timestamps). Check on real data
+    whether one Signal determination stamps all its modifies with the same ns.
     use_batch / use_nbbo switch the two tests off for sensitivity checks.
     """
     d = add_life_id(orders.sort_values("seq", kind="stable").reset_index(drop=True))
@@ -82,19 +90,25 @@ def label_events(orders: pd.DataFrame, nbbo: pd.DataFrame | None = None, *,
     priority_reset = (d["flags"].fillna(0).astype("int64") & 1) == 0
 
     candidate = is_mod & less_aggr & same_size & priority_reset
-    evidence = pd.Series(False, index=d.index)
-    if use_batch:
-        n = candidate.groupby([d["ts_exch_ns"], d["side"]]).transform("sum")
-        evidence |= candidate & (n >= batch_min)
+    batch = pd.Series(False, index=d.index)
+    if use_batch and candidate.any():
+        c = d.loc[candidate, ["ts_exch_ns", "side"]].copy()
+        c["ts"] = c["ts_exch_ns"].astype("int64")
+        c = c.sort_values(["side", "ts"], kind="stable")
+        gap = c.groupby("side")["ts"].diff()
+        cluster = ((gap.isna()) | (gap > batch_window_ns)).cumsum()
+        n = cluster.map(cluster.value_counts())
+        batch.loc[n.index] = n >= batch_min
+    one_beyond = pd.Series(False, index=d.index)
     if use_nbbo and nbbo is not None and len(nbbo):
         q = _nbbo_before(d, nbbo).astype("Float64")
-        one_beyond = (buy & (p1 == q["bid_px"] - TICK)) | (~buy & (p1 == q["ask_px"] + TICK))
-        evidence |= candidate & one_beyond.fillna(False)
-    dlimit_adj = candidate & evidence
+        one_beyond = ((buy & (p1 == q["bid_px"] - TICK)) | (~buy & (p1 == q["ask_px"] + TICK))).fillna(False)
+    dlimit_adj = candidate & batch
+    dlimit_single = candidate & ~batch & one_beyond
 
     # time since the latest dlimit_adjust of the same order life (integer ns, no float)
     ts = d["ts_exch_ns"].astype("Int64")
-    adj_ts = ts.where(dlimit_adj)
+    adj_ts = ts.where(dlimit_adj | dlimit_single)
     keys = [d["order_id"], d["life"]]
     prev = adj_ts.groupby(keys, dropna=False).shift(1)
     last_adj = prev.groupby(keys, dropna=False).ffill()
@@ -104,14 +118,15 @@ def label_events(orders: pd.DataFrame, nbbo: pd.DataFrame | None = None, *,
     label = np.select(
         [ev == "add", ev == "execute", ev == "clear",
          dlimit_adj,
+         dlimit_single,
          is_mod & more_aggr & in_window,
          is_del & in_window,
          is_mod & ~price_chg & (s1 < s0).fillna(False),
          is_mod & ~price_chg & (s1 > s0).fillna(False),
          price_chg,
          is_del],
-        ["add", "execute", "clear", "dlimit_adjust", "dlimit_optin_reprice", "dlimit_optin_cancel",
-         "partial_cancel", "size_increase", "reprice_other", "cancel"],
+        ["add", "execute", "clear", "dlimit_adjust", "dlimit_adjust_single", "dlimit_optin_reprice",
+         "dlimit_optin_cancel", "partial_cancel", "size_increase", "reprice_other", "cancel"],
         default="modify_other",
     )
     d["label"] = pd.Categorical(label, categories=LABELS)
@@ -137,7 +152,8 @@ def order_lives(labelled: pd.DataFrame, session_end_ns: int | None = None) -> pd
     d["add_px"] = d["price"].astype("Int64").where(is_add)
     d["add_sz"] = d["size"].astype("Int64").where(is_add)
     d["dl_ts"] = ts.where(d["label"] == "dlimit_adjust")
-    for lab, col in (("dlimit_adjust", "n_dl"), ("reprice_other", "n_rp"), ("partial_cancel", "n_pc")):
+    for lab, col in (("dlimit_adjust", "n_dl"), ("dlimit_adjust_single", "n_ds"),
+                     ("reprice_other", "n_rp"), ("partial_cancel", "n_pc")):
         d[col] = (d["label"] == lab).astype("int64")
 
     g = d.groupby(keys, sort=False, dropna=False)
@@ -150,6 +166,7 @@ def order_lives(labelled: pd.DataFrame, session_end_ns: int | None = None) -> pd
         "n_executions": g["is_exec"].sum(),
         "executed_shares": g["exec_sh"].sum(),
         "n_dlimit_adjust": g["n_dl"].sum(),
+        "n_dlimit_single": g["n_ds"].sum(),
         "n_reprice_other": g["n_rp"].sum(),
         "n_partial_cancel": g["n_pc"].sum(),
         "first_dlimit_ts_ns": g["dl_ts"].min(),
@@ -175,7 +192,10 @@ def order_lives(labelled: pd.DataFrame, session_end_ns: int | None = None) -> pd
 
     out["lifetime_us"] = (out["end_ts_ns"] - out["add_ts_ns"]).astype("Float64") / 1e3
     out["was_dlimit_adjusted"] = out["n_dlimit_adjust"] > 0
-    int_cols = ["n_events", "n_executions", "executed_shares", "n_dlimit_adjust",
+    out["dlimit_touch"] = np.select(
+        [out["n_dlimit_adjust"] > 0, out["n_dlimit_single"] > 0],
+        ["dlimit_batch", "dlimit_single_only"], default="not_adjusted")
+    int_cols = ["n_events", "n_executions", "executed_shares", "n_dlimit_adjust", "n_dlimit_single",
                 "n_reprice_other", "n_partial_cancel"]
     out[int_cols] = out[int_cols].astype("int64")
     for c in ("add_ts_ns", "add_price", "add_size", "first_dlimit_ts_ns", "end_ts_ns"):
@@ -188,7 +208,8 @@ def label_counts(labelled: pd.DataFrame) -> pd.Series:
 
 
 def fate_summary(lives: pd.DataFrame) -> pd.DataFrame:
-    """Share of order lives by end reason, split by whether D-Limit touched them."""
-    t = pd.crosstab(lives["end_reason"], lives["was_dlimit_adjusted"], margins=True)
-    t.columns = [{False: "not_adjusted", True: "dlimit_adjusted"}.get(c, c) for c in t.columns]
-    return t
+    """Count of order lives by end reason, split by D-Limit evidence (batch = high
+    confidence, single_only = low confidence, not_adjusted)."""
+    t = pd.crosstab(lives["end_reason"], lives["dlimit_touch"], margins=True)
+    order = [c for c in ("dlimit_batch", "dlimit_single_only", "not_adjusted", "All") if c in t.columns]
+    return t[order]

@@ -33,7 +33,7 @@ After a NASDAQ quote change, how quickly does IEX's quote follow, how much of th
 - Q5 (stretch). Whether Q1–Q4 changed after D-Limit launched.
 
 **Hypothesis to test**
-The lag distribution is bimodal: a fast mode well under 350µs (IEX repricing) and a slower mode at or above ~350µs (customer cancels through the speed bump).
+The lag distribution is bimodal: a fast mode well under 350µs, including negative lags where IEX moves before NASDAQ (IEX repricing, predicted by the Signal), and a slower mode at or above ~350µs (customer cancels through the speed bump). The fast share is an **upper bound** on IEX-initiated repricing: a customer reacting to an earlier signal elsewhere (ES futures, Arca, Cboe) can also arrive inside 350µs of the NASDAQ move, so attribution comes from order-level fingerprints, with timing as a check.
 
 ---
 
@@ -98,7 +98,7 @@ If DEEP+ cannot be obtained: see `docs/data_contingency.md` (WRDS TAQ or Databen
 ### 4.3 Repricing vs. customer cancel
 1. DEEP+ flags/event types, if they mark exchange-initiated repricing.
 2. Order ID kept with a new price (repricing) vs. delete (cancel).
-3. Timing: responses much faster than 350µs cannot be a customer reacting to the NASDAQ change.
+3. Timing: a customer reacting to *this* NASDAQ change cannot arrive within 350µs, but one reacting to an earlier signal elsewhere can. So timing is a consistency check, not proof: compare the timing of labelled D-Limit reprices with plain cancels (if cancels also pile up under 350µs, there is an earlier common signal or a clock offset).
 Validate on a handful of examples before applying at scale.
 
 ### 4.4 Strategy (taking)

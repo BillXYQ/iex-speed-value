@@ -116,12 +116,14 @@ def _check_columns(df: pd.DataFrame, spec: dict, r: ValidationReport) -> bool:
 def _check_order(df: pd.DataFrame, r: ValidationReport, strict_seq: bool) -> None:
     if len(df) < 2:
         return
-    d = df["seq"].astype("float64").diff().iloc[1:]
-    if strict_seq and not (d > 0).all():
+    # integer comparisons only: ns timestamps near 1.7e18 lose ~256 ns of precision as float64
+    seq = df["seq"].to_numpy(dtype="int64")
+    if strict_seq and not (seq[1:] > seq[:-1]).all():
         r.errors.append("seq is not strictly increasing")
-    elif not strict_seq and (d < 0).any():
+    elif not strict_seq and (seq[1:] < seq[:-1]).any():
         r.errors.append("seq decreases")
-    n = int((df["ts_exch_ns"].astype("float64").diff().iloc[1:] < 0).sum())
+    ts = df["ts_exch_ns"].to_numpy(dtype="int64")
+    n = int((ts[1:] < ts[:-1]).sum())
     if n:
         r.warnings.append(f"ts_exch_ns decreases {n} time(s)")
     for col in ("ts_capture_ns", "ts_send_ns"):

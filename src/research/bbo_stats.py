@@ -20,9 +20,8 @@ TICK = PRICE_SCALE // 100  # one cent in integer price units
 
 def regular_hours(df: pd.DataFrame, trade_date: dt.date, ts_col: str = "ts_exch_ns") -> pd.DataFrame:
     """Keep rows between 09:30 and 16:00 New York time on trade_date."""
-    start = dt.datetime.combine(trade_date, dt.time(9, 30), NY)
-    end = dt.datetime.combine(trade_date, dt.time(16, 0), NY)
-    lo, hi = int(start.timestamp() * 1e9), int(end.timestamp() * 1e9)
+    lo = pd.Timestamp.combine(trade_date, dt.time(9, 30)).tz_localize(NY).value
+    hi = pd.Timestamp.combine(trade_date, dt.time(16, 0)).tz_localize(NY).value
     return df[(df[ts_col] >= lo) & (df[ts_col] < hi)].reset_index(drop=True)
 
 
@@ -81,10 +80,15 @@ def spread_ticks(bbo: pd.DataFrame) -> pd.Series:
 
 
 def time_weighted_share(values: pd.Series, bbo: pd.DataFrame) -> pd.Series:
-    """Share of time spent at each value (e.g. spread in ticks) until the next update."""
-    ts = bbo.loc[values.index, "ts_exch_ns"].to_numpy()
-    dur = np.r_[np.diff(ts), 0]
-    w = pd.Series(dur, index=values.index)
+    """Share of time spent at each value (e.g. spread in ticks) until the next update.
+
+    Durations come from the full bbo (each row lasts until the next row of any kind),
+    so time spent in rows that `values` leaves out (e.g. one-sided books) is not
+    credited to the previous value. The shares are of the time covered by `values`.
+    """
+    ts = bbo["ts_exch_ns"].to_numpy(dtype="int64")
+    dur = pd.Series(np.r_[np.diff(ts), 0], index=bbo.index)
+    w = dur.loc[values.index]
     return (w.groupby(values).sum() / w.sum()).sort_index()
 
 

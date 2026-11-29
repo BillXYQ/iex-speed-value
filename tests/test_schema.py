@@ -85,3 +85,15 @@ def test_load_and_validate_bbo(tmp_path):
     rep = validate_bbo(bad)
     assert any("empty side" in e for e in rep.errors)
     assert any("unknown venue" in e for e in rep.errors)
+
+
+def test_small_timestamp_decrease_is_caught():
+    """A 100 ns step back near 1.7e18 ns is invisible in float64; integer checks see it."""
+    import pandas as pd
+    df = pd.DataFrame({
+        "ts_exch_ns": [T + 1_000, T + 900], "ts_capture_ns": [T + 2_000, T + 2_000],
+        "venue": ["IEX", "IEX"], "symbol": ["SPY", "SPY"],
+        "bid_px": [4_100_000, 4_100_000], "bid_sz": [100, 100],
+        "ask_px": [4_100_100, 4_100_100], "ask_sz": [100, 100], "seq": [1, 2],
+    }).astype({"ts_exch_ns": "int64", "ts_capture_ns": "Int64", "bid_px": "Int64", "ask_px": "Int64"})
+    assert any("ts_exch_ns decreases 1" in w for w in validate_bbo(df).warnings)

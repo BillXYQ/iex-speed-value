@@ -101,3 +101,17 @@ def test_stats(tmp_path):
     assert sp.tolist() == [2.0, 1.0, 1.0, 2.0, 3.0]
     share = time_weighted_share(sp, bbo)
     assert np.isclose(share.sum(), 1.0)
+
+
+def test_time_weighted_share_skips_one_sided_time():
+    import pandas as pd
+    from src.research.bbo_stats import spread_ticks, time_weighted_share
+    bbo = pd.DataFrame({
+        "ts_exch_ns": [0, 10, 30, 40],
+        "bid_px": pd.array([5_000_000, None, 5_000_000, 5_000_000], dtype="Int64"),
+        "ask_px": pd.array([5_000_100, 5_000_100, 5_000_200, 5_000_200], dtype="Int64"),
+    })
+    share = time_weighted_share(spread_ticks(bbo), bbo)
+    # spread 1 lasts 10 ns (until the one-sided row), spread 2 lasts 10 ns; the 20 ns
+    # one-sided stretch is no longer credited to spread 1
+    assert share.to_dict() == {1.0: 0.5, 2.0: 0.5}
