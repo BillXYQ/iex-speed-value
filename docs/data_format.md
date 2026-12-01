@@ -115,7 +115,9 @@ Our 2025 IEX data is DEEP (price levels), so there is no `orders` table. Propose
 | sale_flags | int64 | yes | sale condition flags byte |
 | message_type | string | no | `T` |
 
-Validators: `schema.validate_levels`, `schema.validate_trades`. Until Aditi's DEEP decoder exists, `course_parser_io.levels_table` / `trades_table` build these from the course tick file (send time as event time, no trade id).
+Validators: `schema.validate_levels`, `schema.validate_trades`. Until Aditi's DEEP decoder exists, two stand-ins build these tables:
+- `scripts/iex_deep_extract.py` (`src/research/iex_deep.py`): reads the DEEP pcap directly, keeps event, send and capture times and the trade id. On 2022-08-01 it matches the course parser on every row (878,710 level updates, 10,526 trades) and runs in ~40 s. **Preferred.**
+- `course_parser_io.levels_table` / `trades_table`: from the course tick file (send time stands in for event time, no trade id).
 
 ## Changelog
 - v0.1: first draft (Yiqi).
