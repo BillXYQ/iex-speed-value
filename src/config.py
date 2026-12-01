@@ -55,6 +55,22 @@ def xnas_day_dir(date_yyyymmdd: str) -> Path:
     return raw_data_dir() / load_config()["xnas_subdir"] / date_yyyymmdd
 
 
+def server_sizes(date_yyyymmdd: str) -> dict[str, int]:
+    """File name -> size on the professor's server, from the YYYYMMDD_server_sizes.txt
+    saved by the download script (inside or next to the NASDAQ day folder). Empty if
+    there is no such file."""
+    day = xnas_day_dir(date_yyyymmdd)
+    for p in (day / f"{date_yyyymmdd}_server_sizes.txt", day.parent / f"{date_yyyymmdd}_server_sizes.txt"):
+        if p.exists():
+            out = {}
+            for line in p.read_text().splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[1].isdigit():
+                    out[parts[0]] = int(parts[1])
+            return out
+    return {}
+
+
 def sample_data_dir() -> Path:
     return _path("sample_data_dir")
 

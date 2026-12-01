@@ -87,6 +87,9 @@ def main(argv: list[str] | None = None) -> None:
     if raw == out_dir.resolve() or raw in out_dir.resolve().parents:
         sys.exit("refusing to write inside the read-only raw data folder")
 
+    expected = config.server_sizes(a.date).get(pcap.name)
+    if expected is not None and pcap.stat().st_size != expected:
+        sys.exit(f"{pcap.name} is {pcap.stat().st_size:,} bytes but the server has {expected:,}: download not complete")
     t0 = time.time()
     if pcap.stat().st_size > a.resumable_above:
         cache = Path(a.cache_dir) if a.cache_dir else Path.home() / ".cache" / "iex-speed-value" / "iex" / a.date
