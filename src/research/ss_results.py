@@ -29,7 +29,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .fees import load_fees, sec_fee_rate, take_fee_per_share
+from .cliffs import half_life_latency
+from .fees import applies_section31, load_fees, sec_fee_rate, take_fee_per_share, venue_key
 
 TIME_FMT = "%Y-%b-%d %H:%M:%S.%f"
 RUN_RE = re.compile(r"BACK_(?P<name>.+?)_(?P<created>\d{4}-\d{2}-\d{2}_\d{6})_start_(?P<start>\d{2}-\d{2}-\d{4})_end_(?P<end>\d{2}-\d{2}-\d{4})_(?P<kind>fill|order|pnl)\.csv$")
@@ -115,15 +116,20 @@ def find_runs(results_dir: str | Path) -> list[Run]:
 
 
 def our_fees(fills: pd.DataFrame, scenario: str = "base", fees: dict | None = None) -> pd.Series:
-    """Per-fill fees under our venue fee model (taking fills only; others get 0 + Section 31)."""
+    """Per-fill fees under our venue fee model (taking fills only; others get 0 + Section 31).
+
+    Unknown market centers raise (see fees.venue_key) rather than silently costing $0;
+    Section 31 follows the scenario (none under no_sec31 and zero), as in backtest.add_fees.
+    """
     fees = fees or load_fees()
-    venue_fee = fills["MarketCenter"].str.lower().map(
-        lambda v: take_fee_per_share(v, scenario, fees) if v in ("iex", "nasdaq") else np.nan)
+    venue_fee = fills["MarketCenter"].map(lambda v: take_fee_per_share(venue_key(v, fees), scenario, fees))
     taking = fills["LiquidityAction"].eq("REMOVED")
     shares = fills["Quantity"].abs()
     exch = np.where(taking, venue_fee * shares, 0.0)
     sec_rate = fills["TradeTime"].dt.date.map(lambda d: sec_fee_rate(d, fees))
     sec = np.where(fills["Quantity"] < 0, sec_rate * shares * fills["Price"], 0.0)
+    if not applies_section31(scenario, fees):
+        sec = np.zeros(len(fills))
     return pd.Series(exch + sec, index=fills.index)
 
 
@@ -183,17 +189,11 @@ def summarize_run(run: Run, scenario: str = "base", mark_price: float | None = N
 def latency_sweep(summaries: dict[float, dict], drop: float = 0.5) -> tuple[pd.DataFrame, float | None]:
     """Combine per-latency summaries into one table and find the cliff.
 
-    summaries: {latency_us: summarize_run(...)}. The cliff is the smallest latency at which
-    net PnL falls to `drop` x the zero-latency net PnL or below. If the strategy is not
-    profitable at the smallest latency there is no cliff (None), same rule as
-    backtest.find_cliff.
+    summaries: {latency_us: summarize_run(...)}. Returns (table, half-life latency L_50);
+    see cliffs.py (None if not profitable at the smallest latency). Use
+    cliffs.breakeven_latency(table, "net_pnl") for the break-even latency L_0.
     """
     df = pd.DataFrame.from_dict(summaries, orient="index").rename_axis("latency_us").sort_index().reset_index()
     if df.empty:
         return df, None
-    base = df.loc[df["latency_us"].idxmin(), "net_pnl"]
-    if not base > 0:
-        return df, None
-    threshold = base * drop
-    hit = df[(df["latency_us"] > df["latency_us"].min()) & (df["net_pnl"] <= threshold)]
-    return df, (float(hit["latency_us"].iloc[0]) if len(hit) else None)
+    return df, half_life_latency(df, "net_pnl", drop)

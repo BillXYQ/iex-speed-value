@@ -51,7 +51,7 @@ On every NASDAQ best bid/offer update (time `t0`, NASDAQ tick timestamp):
 
 ## 7. How we evaluate (Yiqi)
 
-Per run, with our venue fees (not Strategy Studio's flat fee): net PnL, PnL per share, number of signals, IEX fill rate (filled / sent), hedge slippage, unhedged/flatten PnL separately, max drawdown. Main output: **net PnL vs `L`** for each fee scenario (`base`, `iex_tier2`, `zero`) and the **cliff** (smallest `L` where net PnL drops to ≤ 50% of the `L = 0` value). Report in-sample and out-of-sample separately.
+Per run, with our venue fees (not Strategy Studio's flat fee): net PnL, PnL per share, number of signals, IEX fill rate (filled / sent), hedge slippage, unhedged/flatten PnL separately, max drawdown. Main outputs: **fill rate vs `L`** (share of signals whose stale IEX quote is still there on arrival; fee-free, so it isolates speed) and **net PnL vs `L`** for each fee scenario (`base`, `iex_tier2`, `no_sec31`, `zero`). Two cliff numbers (`src/research/cliffs.py`): **L_50**, where net PnL halves vs. the smallest `L`, and **L_0**, where it reaches zero; none if the strategy does not pay at the smallest `L`. `no_sec31` matters for SPY: at ~$580 the Section 31 fee (~1.6¢ per round trip) is larger than both exchange fees together and went to $0 on 2025-05-14, so it should not decide our answer about speed. N = 3¢ may produce few trades in 3–5 days; look at N = 1–2¢ under `no_sec31` and the fill-rate curve too. Report in-sample and out-of-sample separately.
 
 ## 8. Not in v1 (possible v2)
 

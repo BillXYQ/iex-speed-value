@@ -17,11 +17,11 @@ A round trip on IEX (buy + sell, 100 shares of SPY at ~$580) therefore costs abo
 - Strategy Studio's shared default (`strategy.db`, `AccountFees`) is $0.0012 per share plus 2.24e-05 of notional on sells, identical for all venues. It understates our costs, so evaluation uses `config/fees.yaml` instead.
 
 ## Scenarios for sensitivity
-`base` (IEX 0.0030, NASDAQ 0.0030), `iex_tier2` (IEX 0.0022), `zero` (no fees). Report results under all three.
+`base` (IEX 0.0030, NASDAQ 0.0030, plus Section 31 on sells), `iex_tier2` (IEX 0.0022), `no_sec31` (exchange fees only: the regime after 2025-05-14, when the Section 31 rate went to $0), `zero` (no fees at all). Report results under all four. `no_sec31` matters for SPY: at ~$580 the Section 31 fee alone is ~1.6¢ per round trip, larger than both exchange fees together (0.6¢), so it separates the speed question from a regulatory fee that has since gone to zero. Market-center names in exports are mapped through `venue_aliases`; an unknown name raises an error instead of costing $0.
 
 ## Caveats
 - NASDAQ's figure comes from the current price list; confirm it against the Equity 7, Section 118 rule text in force in Feb–Apr 2025 before the final report.
-- We ignore broker commissions, clearing fees and the FINRA TAF.
+- We ignore broker commissions, clearing fees and the FINRA Trading Activity Fee (a fraction of a cent per share sold, capped per trade; check the 2025 rate before quoting a number).
 - The 2022-08-01 IEX prototype day had a different fee schedule; these numbers are only for the 2025 window.
 
 ## Sources
