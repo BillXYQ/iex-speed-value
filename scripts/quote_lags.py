@@ -33,7 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import config  # noqa: E402
 from src.research.nbbo import build_nbbo  # noqa: E402
 from src.research.order_fates import label_events  # noqa: E402
-from src.research.quote_lags import (SPEED_BUMP_US, attribute, attribute_levels, fast_slow_table,  # noqa: E402
+from src.research.quote_lags import (SPEED_BUMP_US, add_busy_columns, attribute, attribute_levels,  # noqa: E402
+                                     fast_slow_table, quiet_mask,
                                      find_events,
                                      summarize, survival, timing_by_group)
 from src.research.schema import (load_table, validate_bbo, validate_levels,  # noqa: E402
@@ -131,6 +132,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--pre-window-us", type=float, default=1_000,
                    help="look this far before the NASDAQ move for IEX's quote (catches predictive reprices)")
     p.add_argument("--batch-window-ns", type=int, default=0, help="D-Limit batch grouping window")
+    p.add_argument("--quiet-us", type=float, default=1_000,
+                   help="'quiet' events: no top-of-book update on either venue this long before the move")
+    p.add_argument("--quiet-grid", default="250,500,1000,2000", help="windows for the busy/quiet sensitivity table")
     a = p.parse_args(argv)
 
     d = dt.datetime.strptime(a.date, "%Y%m%d").date()
@@ -173,14 +177,16 @@ def main(argv: list[str] | None = None) -> None:
         else:
             attributed = False
 
+    ev = add_busy_columns(ev, books["nasdaq"], books["iex"])
     out_dir = parsed / "quote_lags" / a.date
     out_dir.mkdir(parents=True, exist_ok=True)
     ev.to_parquet(out_dir / f"events_min{a.min_move}.parquet", index=False)
 
     res = config.results_dir() / f"quote_lags_{a.date}_min{a.min_move}"
     res.mkdir(parents=True, exist_ok=True)
+    quiet_name = f"quiet ({a.quiet_us:g} µs before)"
     subsets = {"all events": ev, "first exposure only": ev[ev["first_exposure"]],
-               "crossed (takeable)": ev[ev["crossed"]]}
+               "crossed (takeable)": ev[ev["crossed"]], quiet_name: ev[quiet_mask(ev, a.quiet_us)]}
     sums = {k: summarize(v) for k, v in subsets.items()}
     (res / "summary.json").write_text(json.dumps(sums, indent=2))
     lags = ev.loc[ev["outcome"] == "responded", "lag_us"].to_numpy()
@@ -194,6 +200,26 @@ def main(argv: list[str] | None = None) -> None:
         fs.to_csv(res / "fast_slow.csv")
         tg.to_csv(res / "timing_by_group.csv")
         plot_by_group(ev, res / "lag_by_group.png", f"IEX SPY {d}: when each kind of response happens")
+        q = ev[quiet_mask(ev, a.quiet_us)]
+        if (q["outcome"] == "responded").sum() >= 100:
+            plot_by_group(q, res / "lag_by_group_quiet.png",
+                          f"IEX SPY {d}, quiet events only (nothing moved {a.quiet_us:g} µs before)")
+    busy_rows = []
+    for w in [float(x) for x in a.quiet_grid.split(",")]:
+        q = ev[quiet_mask(ev, w)]
+        sm = summarize(q) if len(q) else {}
+        row = {"window_us": w, "events": len(q), "share_of_all": len(q) / max(len(ev), 1),
+               "crossed": int(q["crossed"].sum()) if len(q) else 0,
+               "km_lag_us_p50": sm.get("km_lag_us_p50", np.nan),
+               "early_share": sm.get("early_share_of_responses", np.nan),
+               "fast_share": sm.get("fast_share_of_responses", np.nan)}
+        if "resp_group" in q:
+            r = q[q["outcome"] == "responded"]["resp_group"].value_counts(normalize=True)
+            for g, v in r.items():
+                row[f"share {g}"] = v
+        busy_rows.append(row)
+    busy = pd.DataFrame(busy_rows)
+    busy.to_csv(res / "quiet_sensitivity.csv", index=False)
 
     def fmt(x):
         return f"{x:,.1f}" if isinstance(x, float) else f"{x:,}"
@@ -213,11 +239,15 @@ def main(argv: list[str] | None = None) -> None:
                   tg.to_markdown(floatfmt=".2f"),
                   "", "A fast share is an upper bound on IEX-initiated repricing: a customer reacting to an "
                   "earlier signal elsewhere (ES, Arca, Cboe) can also arrive inside 350µs of this NASDAQ move."]
+    lines += ["", "## Busy vs. quiet: drop events where either venue's top of book moved just before",
+              "", "Quiet at W = no best bid/offer update (price or size) on NASDAQ or IEX in the W µs before "
+              "the NASDAQ move (`add_busy_columns`).", "", busy.to_markdown(index=False, floatfmt=".3f")]
     if attributed:
         lines += ["", f"Attribution method: {method}."]
     else:
         lines += ["", "No DEEP+ orders or DEEP levels/trades tables for this day, so responses are not attributed."]
-    figs = [f for f in ("lag_histogram.png", "stale_quote_survival.png", "lag_by_group.png") if (res / f).exists()]
+    figs = [f for f in ("lag_histogram.png", "stale_quote_survival.png", "lag_by_group.png",
+                        "lag_by_group_quiet.png") if (res / f).exists()]
     if figs:
         lines += ["", "## Figures", ""] + [f"![]({f})" for f in figs]
     (res / "summary.md").write_text("\n".join(lines) + "\n")

@@ -139,3 +139,71 @@ def test_book_from_lazy_parts_with_empty_ones():
     b, tb = build_book(parts, MIDNIGHT)
     pd.testing.assert_frame_equal(a, b)
     pd.testing.assert_frame_equal(ta, tb)
+
+
+def test_book_matches_brute_force_on_random_events(monkeypatch):
+    """Many adds/cancels/replaces across many prices, with the lazy price heaps
+    rebuilt often: every bbo row equals a brute-force best bid/ask over all live orders."""
+    import heapq
+    import random
+    import src.research.nasdaq_itch as ni
+    monkeypatch.setattr(ni, "HEAP_SLACK", 8)
+    rebuilt, real_heapify = [], heapq.heapify
+
+    def counting(h):
+        rebuilt.append(1)
+        real_heapify(h)
+    monkeypatch.setattr(ni.heapq, "heapify", counting)
+    from src.research.nasdaq_itch import EVENT_FIELDS
+    rng = random.Random(7)
+    live, rows, ref, t = {}, [], 1, 10 * H
+    for _ in range(30_000):
+        t += rng.choice([0, 0, 1, 5])
+        op = rng.random()
+        if op < 0.45 or not live:
+            side = rng.choice([66, 83])
+            px = 5_000_000 + (rng.randint(-3000, -1) if side == 66 else rng.randint(1, 3000)) * 100
+            live[ref] = [side, px, rng.randint(1, 5) * 100]
+            rows.append((65, t, ref, 0, side, live[ref][2], px, 0, 0)); ref += 1
+        elif op < 0.75:
+            r = rng.choice(list(live)); rows.append((68, t, r, 0, 0, 0, 0, 0, 0)); del live[r]
+        elif op < 0.9:
+            r = rng.choice(list(live)); o = live.pop(r)
+            px = o[1] + rng.choice([-100, 100]) if (o[1] - 5_000_000) * (1 if o[0] == 83 else -1) > 100 else o[1]
+            live[ref] = [o[0], px, rng.randint(1, 5) * 100]
+            rows.append((85, t, r, ref, 0, live[ref][2], px, 0, 0)); ref += 1
+        else:
+            r = rng.choice(list(live)); q = min(100, live[r][2]); live[r][2] -= q
+            rows.append((88, t, r, 0, 0, q, 0, 0, 0))
+            if live[r][2] == 0:
+                del live[r]
+    ev = {f: np.array(c, dtype="int64") for f, c in zip(EVENT_FIELDS, zip(*rows))}
+    bbo, _ = build_book(ev, 0)
+    # brute force replay, one state per timestamp
+    book, exp, last = {}, [], None
+    for i, (k, ts_, r, r2, sd, sh, px, _, _) in enumerate(rows):
+        if k == 65:
+            book[r] = [sd, px, sh]
+        elif k == 68:
+            del book[r]
+        elif k == 85:
+            o = book.pop(r); book[r2] = [o[0], px, sh]
+        else:
+            book[r][2] -= sh
+            if book[r][2] == 0:
+                del book[r]
+        if i + 1 < len(rows) and rows[i + 1][1] == ts_:
+            continue
+        def top(s, f):
+            ps = [o[1] for o in book.values() if o[0] == s]
+            if not ps:
+                return -1, 0
+            p = f(ps)
+            return p, sum(o[2] for o in book.values() if o[0] == s and o[1] == p)
+        state = (*top(66, max), *top(83, min))
+        if state != last:
+            exp.append((ts_, *state)); last = state
+    got = [(int(r.ts_exch_ns), -1 if r.bid_px is pd.NA else int(r.bid_px), int(r.bid_sz),
+            -1 if r.ask_px is pd.NA else int(r.ask_px), int(r.ask_sz)) for r in bbo.itertuples()]
+    assert got == exp
+    assert len(rebuilt) >= 3  # the rebuild path really ran

@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import config  # noqa: E402
 
 BIN_US, MAX_US = 5, 1000
-COLORS = ["#257de0", "#f47230"]  # categorical slots 1-2 (as in iex_bbo_prototype.py)
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # categorical slots 1-4, fixed order
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e5e5e5"
 OUTBOUND_DELAY_US = {"2022": 37, "2025": 0}  # CLAUDE.md latency table
 
@@ -79,17 +79,14 @@ def main(argv: list[str] | None = None) -> None:
     plt.rcParams.update({"font.size": 10, "figure.dpi": 150})
     fig, ax = plt.subplots(figsize=(8, 3.8))
     rows = []
-    for i, ((day, d), color) in enumerate(zip(data.items(), COLORS)):
+    for (day, d), color in zip(data.items(), COLORS):
         c = np.asarray(d["counts_5us_0_1000"], dtype=float)
         share = c / d["n"] * 100
-        ax.plot(centers, share, color=color, linewidth=2, label=day)
         pk, excess, base = peak(c)
         rows.append((day, d["n"], pk, excess, base))
-        y = share[int(pk // BIN_US)]
         delay = OUTBOUND_DELAY_US.get(day[:4])
-        note = f"{day}: peak {pk:.0f}–{pk + BIN_US:.0f}µs" + (f"\n(outbound delay {delay}µs)" if delay is not None else "")
-        ax.annotate(note, xy=(pk + BIN_US / 2, y), xytext=(pk + 70, y * (2.2 if i == 0 else 0.8)),
-                    color=TEXT, fontsize=9, arrowprops={"arrowstyle": "-", "color": TEXT2, "linewidth": 0.8})
+        label = f"{day}: peak {pk:.0f}–{pk + BIN_US:.0f}µs" + (f" (outbound delay {delay}µs)" if delay is not None else "")
+        ax.plot(centers, share, color=color, linewidth=2, label=label)
     ax.axvline(350, color=TEXT2, linewidth=1, linestyle="--")
     ax.set_yscale("log")
     ax.set_ylim(0.03, 10)
@@ -107,7 +104,7 @@ def main(argv: list[str] | None = None) -> None:
     for s in ("left", "bottom"):
         ax.spines[s].set_color(GRID)
     ax.tick_params(colors=TEXT2)
-    ax.legend(frameon=False, loc="upper right", labelcolor=TEXT)
+    ax.legend(frameon=False, loc="upper right", labelcolor=TEXT, fontsize=9)
     fig.tight_layout()
     fig.savefig(res / "peak.png")
     plt.close(fig)
@@ -119,7 +116,7 @@ def main(argv: list[str] | None = None) -> None:
           "|---|---|---|---|---|"]
     for day, n, pk, excess, base in rows:
         md.append(f"| {day} | {n:,} | {pk:.0f}–{pk + BIN_US:.0f}µs | {excess:,.0f} (baseline ~{base:,.0f} per bin) | {excess / n:.1%} |")
-    if len(rows) == 2:
+    if len(rows) >= 2 and rows[0][0].startswith("2022"):
         md += ["", f"The {rows[1][0]} peak sits {rows[0][2] - rows[1][2]:.0f}µs earlier than the {rows[0][0]} peak. "
                "That matches IEX's 37µs outbound delay, which went away in the 2024 data center migration (CLAUDE.md): "
                "a trader reacting to IEX's own quote now sees it ~37µs sooner, so the reaction lands ~37µs earlier. "

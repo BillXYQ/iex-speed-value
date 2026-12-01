@@ -6,6 +6,10 @@
 
 Reads {parsed_data_dir}/{iex,nasdaq}/DATE/SPY_bbo.parquet (Aditi's format). Writes
   {parsed_data_dir}/py_sweep/DATE/trades.parquet                 (gitignored)
+  {parsed_data_dir}/py_sweep/DATE/points/                         (one cached run per grid point)
+
+Resumable: each (latency, edge) run is cached as soon as it finishes, and the run stops
+starting new points after --max-seconds; run the same command again to continue.
   results/py_sweep_DATE/sweep.csv, summary.md, pnl_vs_latency.png (small, committed)
 Strategy: docs/strategy_spec.md; simplifications: src/research/backtest.py.
 """
@@ -25,7 +29,8 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
-from src.research.backtest import find_breakeven, find_cliff, is_profitable_at_zero, sweep  # noqa: E402
+from src.research.backtest import (Params, add_fees, find_breakeven, find_cliff,  # noqa: E402
+                                   is_profitable_at_zero, run, summarize)
 from src.research.schema import load_table, validate_bbo  # noqa: E402
 
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e5e5e5"
@@ -76,7 +81,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--date", required=True, help="YYYYMMDD")
     p.add_argument("--latencies", default="0,25,50,100,200,350,500,1000,2000")
     p.add_argument("--edges", default="1,2,3,4")
+    p.add_argument("--max-seconds", type=float, default=140, help="stop starting new grid points after this")
+    p.add_argument("--quiet-us", type=float, default=1_000,
+                   help="also report signals with no top-of-book update on either venue this long before")
     a = p.parse_args(argv)
+    import time
+    t0 = time.time()
 
     day = dt.datetime.strptime(a.date, "%Y%m%d").date()
     parsed = config.parsed_data_dir()
@@ -91,15 +101,52 @@ def main(argv: list[str] | None = None) -> None:
 
     lats = [float(x) for x in a.latencies.split(",")]
     edges = [int(x) for x in a.edges.split(",")]
-    table, trades = sweep(books["iex"], books["nasdaq"], day, lats, edges)
-
     tdir = parsed / "py_sweep" / a.date
-    tdir.mkdir(parents=True, exist_ok=True)
+    pdir = tdir / "points"
+    pdir.mkdir(parents=True, exist_ok=True)
+    import pandas as pd
+    summaries, all_trades, last = [], [], 0.0
+    for n in edges:
+        for lat in lats:
+            f = pdir / f"L{lat:g}_N{n}.parquet"
+            if not f.exists():
+                if time.time() - t0 + 1.5 * last > a.max_seconds:
+                    print("time budget used; run the same command again to continue")
+                    return
+                t1 = time.time()
+                t = add_fees(run(books["iex"], books["nasdaq"], day,
+                                 Params(latency_us=float(lat), min_edge_ticks=int(n))), day)
+                t.to_parquet(f.with_suffix(".tmp"), index=False)
+                f.with_suffix(".tmp").rename(f)
+                last = time.time() - t1
+                print(f"  L = {lat:g} µs, N = {n}: {len(t)} trades ({last:.0f}s)", flush=True)
+            t = pd.read_parquet(f)
+            summaries.append({"latency_us": float(lat), "min_edge_ticks": int(n), **summarize(t)})
+            all_trades.append(t.assign(latency_us=float(lat), min_edge_ticks=int(n)))
+    table, trades = pd.DataFrame(summaries), pd.concat(all_trades, ignore_index=True)
+
+    # busy vs. quiet: same runs, keeping only signals whose venues were both still beforehand
+    import numpy as np
+    w = int(a.quiet_us * 1_000)
+
+    def quiet(t):
+        t0 = t["t0_ns"].to_numpy("int64")
+        ok = np.ones(len(t0), dtype=bool)
+        for b in books.values():
+            ts = b["ts_exch_ns"].to_numpy("int64")
+            i = np.searchsorted(ts, t0, side="left") - 1
+            ok &= (i < 0) | (t0 - ts[np.maximum(i, 0)] >= w)
+        return ok
+    quiet_rows = [{"latency_us": r["latency_us"], "min_edge_ticks": r["min_edge_ticks"],
+                   **summarize(t[quiet(t)])}
+                  for r, t in zip(summaries, all_trades)]
+    quiet_table = pd.DataFrame(quiet_rows)
     trades.to_parquet(tdir / "trades.parquet", index=False)
 
     res = config.results_dir() / f"py_sweep_{a.date}"
     res.mkdir(parents=True, exist_ok=True)
     table.to_csv(res / "sweep.csv", index=False)
+    quiet_table.to_csv(res / "sweep_quiet.csv", index=False)
     plot(table, res / "pnl_vs_latency.png", f"Stale-quote taker, SPY {day}: net PnL vs. latency")
     plot(table, res / "pnl_vs_latency_no_sec31.png", f"SPY {day}: net PnL, exchange fees only (no Section 31)",
          col="net_no_sec31", ylabel="net PnL, exchange fees only ($)")
@@ -126,6 +173,12 @@ def main(argv: list[str] | None = None) -> None:
             "net_base", "net_iex_tier2", "net_no_sec31", "net_zero", "flattened", "hedge_missing",
             "hedge_short_share"]
     lines += ["", table[cols].to_markdown(index=False, floatfmt=".3f"), ""]
+    qcols = ["min_edge_ticks", "latency_us", "signals", "filled_orders", "fill_rate", "net_base", "net_no_sec31"]
+    sel = quiet_table[quiet_table["latency_us"].isin([0.0, 350.0, 1000.0])]
+    lines += [f"## Quiet signals only ({a.quiet_us:g} µs)", "",
+              f"Signals with no top-of-book update on NASDAQ or IEX in the {a.quiet_us:g} µs before (the "
+              "same runs, filtered after the fact; full grid in sweep_quiet.csv).", "",
+              sel[qcols].to_markdown(index=False, floatfmt=".3f"), ""]
     (res / "summary.md").write_text("\n".join(lines))
     print("\n".join(lines[:8 + len(edges)]))
     if table["hedge_missing"].sum():

@@ -149,3 +149,18 @@ def test_level_attribution_shift_cancel_execute():
     assert resp["level_removed"].tolist() == [300, 200, 100]
     t = fast_slow_table(ev)
     assert t.loc["level moved 1 tick back (D-Limit-like)", "0 to < 350µs"] == 1.0
+
+
+def test_busy_columns_and_quiet_mask():
+    from src.research.quote_lags import add_busy_columns, quiet_mask
+    nas = bbo("NASDAQ", [(0, P(500.05), P(500.06), 1), (1 * MS, P(500.02), P(500.06), 2),       # quiet move
+                         (5 * MS - 200 * US, P(500.05), P(500.07), 3),                            # NASDAQ busy
+                         (5 * MS, P(500.02), P(500.07), 4)])
+    iex = bbo("IEX", [(0, P(500.04), P(500.08), 10), (1 * MS + 100 * US, P(500.01), P(500.08), 11),
+                      (4 * MS, P(500.04), P(500.08), 12), (5 * MS + 100 * US, P(500.01), P(500.08), 13)])
+    ev = add_busy_columns(find_events(nas, iex, pre_window_us=0), nas, iex)
+    assert ev["t0_ns"].tolist() == [T0 + 1 * MS, T0 + 5 * MS]
+    assert ev["nas_gap_us"].tolist() == [1000.0, 200.0]
+    assert ev["iex_gap_us"].tolist() == [1000.0, 1000.0]
+    assert quiet_mask(ev, 1000).tolist() == [True, False]
+    assert quiet_mask(ev, 150).tolist() == [True, True]

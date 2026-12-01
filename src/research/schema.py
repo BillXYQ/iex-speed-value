@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 PRICE_SCALE = 10_000  # prices are stored as int64 price * 10,000
@@ -114,18 +115,55 @@ def empty_bbo() -> pd.DataFrame:
     return empty_table("bbo")
 
 
+def _shared_strings(col) -> np.ndarray:
+    """Object array from a dictionary-encoded Arrow column: each row points at one of
+    the few dictionary strings, so ~9M rows of 'NASDAQ' cost 8 bytes each. (Going
+    through pandas categoricals makes a new string per row in pandas 3.)"""
+    parts = []
+    for ch in col.chunks:
+        values = np.array(ch.dictionary.to_pylist() + [None], dtype=object)
+        idx = ch.indices.fill_null(len(values) - 1).to_numpy(zero_copy_only=False)
+        parts.append(values[idx])
+    return np.concatenate(parts) if parts else np.array([], dtype=object)
+
+
 def load_table(path: str | Path, table: str) -> pd.DataFrame:
-    """Read one of Aditi's Parquet tables and cast columns to the dtypes above."""
+    """Read one of Aditi's Parquet tables and cast columns to the dtypes above.
+
+    Integers are read as nullable types (the default reader turns integer columns
+    with nulls into float64, which corrupts ns timestamps and order IDs). Text
+    columns are read dictionary-encoded, so a column like `venue` holds references
+    to one shared string instead of one Python string per row: on a busy day the
+    NASDAQ bbo has ~9M rows and per-row strings alone would not fit in memory."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
     spec = TABLES[table]
-    # numpy_nullable keeps integer columns with nulls as Int64/UInt64; the default
-    # reader turns them into float64, which corrupts ns timestamps and order IDs.
-    df = pd.read_parquet(path, dtype_backend="numpy_nullable")
-    missing = [c for c in spec if c not in df.columns]
+    names = pq.read_schema(path).names
+    missing = [c for c in spec if c not in names]
     if missing:
         raise ValueError(f"{path}: missing columns {missing}")
-    df = df.astype({c: t for c, (t, _) in spec.items()})[list(spec)]
-    for c in df.columns[df.dtypes == "string"]:
-        df[c] = df[c].astype("object")
+    text = [c for c, (t, _) in spec.items() if t == "object"]
+    tbl = pq.read_table(path, columns=list(spec), read_dictionary=text)
+    nullable_int = {pa.int8(): pd.Int64Dtype(), pa.int16(): pd.Int64Dtype(), pa.int32(): pd.Int64Dtype(),
+                    pa.int64(): pd.Int64Dtype(), pa.uint8(): pd.Int64Dtype(), pa.uint16(): pd.Int64Dtype(),
+                    pa.uint32(): pd.Int64Dtype(), pa.uint64(): pd.UInt64Dtype()}
+    data = {}
+    for c, (dtype, _) in spec.items():  # column by column, without whole-frame copies
+        col = tbl.column(c)
+        if dtype == "object":
+            data[c] = pd.Series(_shared_strings(col), dtype=object, copy=False)
+        elif col.null_count == 0 and pa.types.is_integer(col.type):
+            v = col.to_numpy()
+            if dtype == "int64":
+                data[c] = v.astype("int64", copy=False)
+            elif dtype == "UInt64":
+                data[c] = pd.arrays.IntegerArray(v.astype("uint64", copy=False), np.zeros(len(v), dtype=bool))
+            else:
+                data[c] = pd.arrays.IntegerArray(v.astype("int64", copy=False), np.zeros(len(v), dtype=bool))
+        else:
+            data[c] = col.to_pandas(types_mapper=nullable_int.get).astype(dtype).array
+    df = pd.DataFrame(data, copy=False)
     return df
 
 
