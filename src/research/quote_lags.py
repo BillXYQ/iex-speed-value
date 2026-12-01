@@ -155,6 +155,30 @@ def find_events(nasdaq_bbo: pd.DataFrame, iex_bbo: pd.DataFrame, *, min_move_tic
     return ev.sort_values(["t0_ns", "side"], kind="stable").reset_index(drop=True)
 
 
+def add_busy_columns(events: pd.DataFrame, nasdaq_bbo: pd.DataFrame, iex_bbo: pd.DataFrame) -> pd.DataFrame:
+    """How busy each venue's top of book was just before the NASDAQ move.
+
+    nas_gap_us / iex_gap_us = time from that venue's last best bid/offer update (price
+    or size, any side) strictly before t0 to t0; NaN if there was none that day.
+    An event is "quiet at W µs" when both gaps are >= W: nothing moved on either venue
+    in the W µs before the NASDAQ move, so the IEX response can't be a reaction to an
+    earlier quote change on these two venues (it can still follow other venues or ES).
+    """
+    out = events.copy()
+    t0 = out["t0_ns"].to_numpy("int64")
+    for name, bbo in (("nas", nasdaq_bbo), ("iex", iex_bbo)):
+        ts = bbo["ts_exch_ns"].to_numpy("int64")
+        i = np.searchsorted(ts, t0, side="left") - 1
+        gap = np.where(i >= 0, (t0 - ts[np.maximum(i, 0)]) / US, np.nan)
+        out[f"{name}_gap_us"] = gap
+    return out
+
+
+def quiet_mask(events: pd.DataFrame, window_us: float) -> pd.Series:
+    """Events with no top-of-book update on either venue in the window_us before t0."""
+    return (events["nas_gap_us"] >= window_us) & (events["iex_gap_us"] >= window_us)
+
+
 def attribute(events: pd.DataFrame, labelled_orders: pd.DataFrame) -> pd.DataFrame:
     """Add resp_label / resp_group from the IEX order event(s) with the response seq.
 
