@@ -7,9 +7,12 @@ output (see CLAUDE.md).
 Every ITCH 5.0 message carries a 2-byte Stock Locate code right after its type byte,
 so one symbol's messages can be found without walking every packet: search the
 decompressed stream for the locate bytes, then keep a hit only if the byte before
-it is a known message type and the 2-byte length in front of that matches the type's
-length (MoldUDP64 frames each message as u16 length + message). For Add and Trade
-messages the stock field must also match. Order Executed / Cancel / Delete / Replace
+it is a known message type, the 2-byte length in front of that matches the type's
+length (MoldUDP64 frames each message as u16 length + message), and walking the
+enclosing MoldUDP64 packet from its header (found by its 10-byte session id) lands
+exactly on that message. The type/length test alone lets through a few hundred
+look-alike byte runs inside other messages per day; the packet walk removes them.
+For Add and Trade messages the stock field must also match. Order Executed / Cancel / Delete / Replace
 messages are matched the same way, which is what makes a full order book possible.
 
 ITCH fields are big-endian; timestamps are ns since midnight US Eastern; prices are
@@ -31,7 +34,8 @@ import pandas as pd
 MSG_LEN = {b"A": 36, b"F": 40, b"E": 31, b"C": 36, b"X": 23, b"D": 19, b"U": 35, b"P": 44, b"Q": 40}
 DIRECTORY_LEN = 39  # 'R' stock directory
 EVENT_FIELDS = ["kind", "ts", "ref", "ref2", "side", "shares", "price", "match", "printable"]
-BACK = 16      # bytes kept before the first unhandled byte when chunks are joined
+BACK = 9216    # bytes kept before the first unhandled byte when chunks are joined (> one packet)
+MOLD_HDR = 20  # session 10s, sequence u64, message count u16
 TAIL = 64      # unhandled bytes held back at the end of a chunk (longest message is 44)
 
 
@@ -57,6 +61,49 @@ def find_locate(buf: bytes, symbol: str) -> int | None:
     return None
 
 
+def detect_session(buf: bytes) -> bytes:
+    """MoldUDP64 session id from the first packet of a classic pcap stream."""
+    magic = buf[:4]
+    if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1"):
+        incl = struct.unpack_from("<I", buf, 24 + 8)[0]
+    elif magic in (b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
+        incl = struct.unpack_from(">I", buf, 24 + 8)[0]
+    else:
+        raise ValueError("not a classic pcap stream")
+    pkt = buf[40:40 + incl]
+    off = 12
+    while pkt[off:off + 2] in (b"\x81\x00", b"\x88\xa8"):  # VLAN tags
+        off += 4
+    if pkt[off:off + 2] != b"\x08\x00":
+        raise ValueError("first packet is not IPv4")
+    off += 2
+    off += (pkt[off] & 0x0F) * 4 + 8  # IPv4 header + UDP header
+    session = pkt[off:off + 10]
+    if len(session) != 10 or not all(32 <= c < 127 for c in session):
+        raise ValueError(f"unexpected MoldUDP64 session id {session!r}")
+    return session
+
+
+def _in_packet(buf: bytes, msg_len_pos: int, session: bytes) -> bool:
+    """Is there a MoldUDP64 packet whose message list has an entry starting at msg_len_pos?"""
+    end = msg_len_pos
+    lo = max(0, msg_len_pos - BACK + 16)
+    while True:
+        h = buf.rfind(session, lo, end)
+        if h < 0 or h + MOLD_HDR > len(buf):
+            return False
+        count = struct.unpack_from(">H", buf, h + 18)[0]
+        p = h + MOLD_HDR
+        if count != 0xFFFF:
+            for _ in range(count):
+                if p == msg_len_pos:
+                    return True
+                if p > msg_len_pos or p + 2 > len(buf):
+                    break
+                p += 2 + struct.unpack_from(">H", buf, p)[0]
+        end = h  # a stray copy of the session bytes; look further back
+
+
 def scan(read, locate: int, symbol: str = "SPY", chunk: int = 64 << 20,
          stats: ScanStats | None = None) -> dict[str, np.ndarray]:
     """All order-book and trade messages of one stock locate, in stream order.
@@ -67,6 +114,7 @@ def scan(read, locate: int, symbol: str = "SPY", chunk: int = 64 << 20,
     pat = re.compile(re.escape(loc))
     rows: list[tuple] = []
     buf, start, eof = read(chunk), 0, False
+    session = detect_session(buf)
     while True:
         limit = len(buf) if eof else len(buf) - TAIL
         for m in pat.finditer(buf, start, max(limit, start) + len(loc)):
@@ -76,7 +124,8 @@ def scan(read, locate: int, symbol: str = "SPY", chunk: int = 64 << 20,
             st.hits += 1
             t = buf[s - 1:s]
             n = MSG_LEN.get(t)
-            if n is None or s < 3 or buf[s - 3:s - 1] != struct.pack(">H", n) or s - 1 + n > len(buf):
+            if (n is None or s < 3 or buf[s - 3:s - 1] != struct.pack(">H", n) or s - 1 + n > len(buf)
+                    or not _in_packet(buf, s - 3, session)):
                 st.rejected += 1
                 continue
             msg = s - 1

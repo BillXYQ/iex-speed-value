@@ -51,7 +51,9 @@ def directory(loc, t, stock=b"SPY"):
 
 def packet(msgs, seq):
     mold = b"0000010598" + struct.pack(">QH", seq, len(msgs)) + b"".join(struct.pack(">H", len(m)) + m for m in msgs)
-    body = b"\0" * 46 + mold  # Ethernet + VLAN + IPv4 + UDP
+    eth = b"\1" * 12 + b"\x81\x00\x00\x8d" + b"\x08\x00"
+    ip = b"\x45" + b"\0" * 19
+    body = eth + ip + b"\0" * 8 + mold  # Ethernet + VLAN + IPv4 + UDP
     return struct.pack("<IIII", 0, 0, len(body), len(body)) + body
 
 
@@ -67,7 +69,9 @@ def stream() -> bytes:
         [add(SPY, T[2], 3, b"B", 50, 5_000_100)],
         [execd(SPY, T[3], 3, 50, 7), execd(OTHER, T[3], 1, 999, 8)],
         [replace(SPY, T[4], 2, 4, 300, 5_000_300)],
-        [cancel(SPY, T[5], 1, 40), b"\x00\x05Z" + struct.pack(">H", SPY) + b"zz"],  # stray locate bytes
+        [cancel(SPY, T[5], 1, 40), b"\x00\x05Z" + struct.pack(">H", SPY) + b"zz",  # stray locate bytes
+         # a look-alike inside another message: right length, type and locate, but not a message start
+         struct.pack(">cHH6sQ", b"D", OTHER, 0, _ts(T[5]), 0) + struct.pack(">H", 19) + b"D" + struct.pack(">H", SPY)],
         [exec_px(SPY, T[6], 4, 100, 9, 5_000_250)],
         [trade(SPY, T[7], 10, 5_000_150, 10)],
         [delete(SPY, T[8], 1)],
