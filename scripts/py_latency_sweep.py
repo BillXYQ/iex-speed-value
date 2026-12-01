@@ -82,6 +82,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--latencies", default="0,25,50,100,200,350,500,1000,2000")
     p.add_argument("--edges", default="1,2,3,4")
     p.add_argument("--max-seconds", type=float, default=140, help="stop starting new grid points after this")
+    p.add_argument("--quiet-us", type=float, default=1_000,
+                   help="also report signals with no top-of-book update on either venue this long before")
     a = p.parse_args(argv)
     import time
     t0 = time.time()
@@ -122,11 +124,29 @@ def main(argv: list[str] | None = None) -> None:
             summaries.append({"latency_us": float(lat), "min_edge_ticks": int(n), **summarize(t)})
             all_trades.append(t.assign(latency_us=float(lat), min_edge_ticks=int(n)))
     table, trades = pd.DataFrame(summaries), pd.concat(all_trades, ignore_index=True)
+
+    # busy vs. quiet: same runs, keeping only signals whose venues were both still beforehand
+    import numpy as np
+    w = int(a.quiet_us * 1_000)
+
+    def quiet(t):
+        t0 = t["t0_ns"].to_numpy("int64")
+        ok = np.ones(len(t0), dtype=bool)
+        for b in books.values():
+            ts = b["ts_exch_ns"].to_numpy("int64")
+            i = np.searchsorted(ts, t0, side="left") - 1
+            ok &= (i < 0) | (t0 - ts[np.maximum(i, 0)] >= w)
+        return ok
+    quiet_rows = [{"latency_us": r["latency_us"], "min_edge_ticks": r["min_edge_ticks"],
+                   **summarize(t[quiet(t)])}
+                  for r, t in zip(summaries, all_trades)]
+    quiet_table = pd.DataFrame(quiet_rows)
     trades.to_parquet(tdir / "trades.parquet", index=False)
 
     res = config.results_dir() / f"py_sweep_{a.date}"
     res.mkdir(parents=True, exist_ok=True)
     table.to_csv(res / "sweep.csv", index=False)
+    quiet_table.to_csv(res / "sweep_quiet.csv", index=False)
     plot(table, res / "pnl_vs_latency.png", f"Stale-quote taker, SPY {day}: net PnL vs. latency")
     plot(table, res / "pnl_vs_latency_no_sec31.png", f"SPY {day}: net PnL, exchange fees only (no Section 31)",
          col="net_no_sec31", ylabel="net PnL, exchange fees only ($)")
@@ -153,6 +173,12 @@ def main(argv: list[str] | None = None) -> None:
             "net_base", "net_iex_tier2", "net_no_sec31", "net_zero", "flattened", "hedge_missing",
             "hedge_short_share"]
     lines += ["", table[cols].to_markdown(index=False, floatfmt=".3f"), ""]
+    qcols = ["min_edge_ticks", "latency_us", "signals", "filled_orders", "fill_rate", "net_base", "net_no_sec31"]
+    sel = quiet_table[quiet_table["latency_us"].isin([0.0, 350.0, 1000.0])]
+    lines += [f"## Quiet signals only ({a.quiet_us:g} µs)", "",
+              f"Signals with no top-of-book update on NASDAQ or IEX in the {a.quiet_us:g} µs before (the "
+              "same runs, filtered after the fact; full grid in sweep_quiet.csv).", "",
+              sel[qcols].to_markdown(index=False, floatfmt=".3f"), ""]
     (res / "summary.md").write_text("\n".join(lines))
     print("\n".join(lines[:8 + len(edges)]))
     if table["hedge_missing"].sum():
