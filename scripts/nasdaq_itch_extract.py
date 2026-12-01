@@ -134,14 +134,16 @@ def main(argv: list[str] | None = None) -> None:
             print("not done: run the same command again to continue")
             return
 
-    parts = []
-    for f in files:
-        with np.load(cache_dir / (f.name + ".npz")) as z:
-            parts.append({k: z[k] for k in z.files})
+    def loader(path):
+        def load():
+            with np.load(path) as z:
+                return {k: z[k] for k in z.files}
+        return load
+
+    parts = [loader(cache_dir / (f.name + ".npz")) for f in files]  # read one file at a time
     midnight = pd.Timestamp(a.date, tz=NY).value
     bs = BookStats()
     bbo, trades = build_book(parts, midnight, a.symbol, stats=bs)
-    del parts
     r1, r2 = validate_bbo(bbo), validate_trades(trades)
     print(f"book: {bs}")
     print(f"bbo: {len(bbo):,} rows  validation: {r1}\ntrades: {len(trades):,} rows  validation: {r2}")

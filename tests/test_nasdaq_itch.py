@@ -128,3 +128,14 @@ def test_book_from_parts_matches_whole():
     b, tb = build_book(parts, MIDNIGHT)
     pd.testing.assert_frame_equal(a, b)
     pd.testing.assert_frame_equal(ta, tb)
+
+
+def test_book_from_lazy_parts_with_empty_ones():
+    ev = scan(io.BytesIO(stream()).read, SPY)
+    empty = {f: v[:0] for f, v in ev.items()}
+    parts = [lambda: empty, lambda: {f: v[:5] for f, v in ev.items()}, lambda: empty,
+             lambda: {f: v[5:] for f, v in ev.items()}, lambda: empty]
+    a, ta = build_book(ev, MIDNIGHT)
+    b, tb = build_book(parts, MIDNIGHT)
+    pd.testing.assert_frame_equal(a, b)
+    pd.testing.assert_frame_equal(ta, tb)

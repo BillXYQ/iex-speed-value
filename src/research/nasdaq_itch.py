@@ -208,25 +208,44 @@ class BookStats:
 
 
 def _events_iter(parts):
-    """Yield (event tuple, next timestamp or None) over a list of per-file event dicts,
-    converting one part at a time to Python lists (a whole day at once does not fit
-    in a few GB of memory)."""
-    parts = [p for p in parts if len(p["kind"])]
-    for j, part in enumerate(parts):
-        cols = [part[f].tolist() for f in EVENT_FIELDS]
-        nxt_first = int(parts[j + 1]["ts"][0]) if j + 1 < len(parts) else None
+    """Yield (event tuple, next timestamp or None) over per-file event dicts in stream
+    order. A part may be a dict or a zero-argument function that loads one, so a big
+    day is read one file at a time (a whole day as Python lists does not fit in a few
+    GB of memory); only the current and the next part are held."""
+    def load(p):
+        return p() if callable(p) else p
+
+    it = iter(parts)
+    cur = None
+    for p in it:  # first non-empty part
+        cur = load(p)
+        if len(cur["kind"]):
+            break
+    else:
+        return
+    while cur is not None:
+        nxt = None
+        for p in it:
+            q = load(p)
+            if len(q["kind"]):
+                nxt = q
+                break
+        cols = [cur[f].tolist() for f in EVENT_FIELDS]
+        nxt_first = int(nxt["ts"][0]) if nxt is not None else None
         ts = cols[1]
         n = len(ts)
         for i, row in enumerate(zip(*cols)):
             yield row, (ts[i + 1] if i + 1 < n else nxt_first)
         del cols
+        cur = nxt
 
 
 def build_book(ev, midnight_ns: int, symbol: str = "SPY",
                stats: BookStats | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Replay the events into an order book. Returns (bbo, trades).
 
-    `ev` is one event dict (from `scan`) or a list of them in stream order.
+    `ev` is one event dict (from `scan`) or a list of them in stream order (dicts or
+    zero-argument functions that load one).
     One bbo row per nanosecond timestamp at which the best bid/ask (price or size)
     ends up different from the previous row: messages that share a timestamp (e.g.
     the executions of one sweep) are treated as one event, like DEEP's event flag.
