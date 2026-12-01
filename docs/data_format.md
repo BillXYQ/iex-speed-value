@@ -86,8 +86,42 @@ Warnings (file accepted): `ts_exch_ns` decreasing; crossed book (`bid_px` > `ask
 
 Until DEEP+ data is available, `src/research/course_parser_io.py` builds a `bbo` table from the course parser's DEEP tick file (SPY, 2022-08-01). That file only keeps the IEX-TP packet send time, which is `ts_send_ns` in this format; the adapter uses it as a stand-in for `ts_exch_ns`. It carries no `orders` table.
 
+## 8. Proposed DEEP tables `levels` and `trades` (draft, for Aditi)
+
+Our 2025 IEX data is DEEP (price levels), so there is no `orders` table. Proposed files, same folder and conventions as above: `SPY_levels.parquet`, `SPY_trades.parquet`. Not yet in Aditi's format; once she agrees, hers wins.
+
+`levels`: one row per DEEP Price Level Update (message types `8` buy, `5` sell).
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| ts_exch_ns | int64 | no | message timestamp (event time) |
+| ts_capture_ns | int64 | yes | packet capture time |
+| ts_send_ns | int64 | yes | IEX-TP segment send time |
+| venue, symbol | string | no | `IEX`, `SPY` |
+| side | string | no | `B` / `S` |
+| price | int64 | no | price × 10,000 |
+| size | int64 | no | new total displayed size at that price (0 = level gone) |
+| flags | int64 | no | DEEP event flag: 1 = event complete, 0 = mid-event (don't read a BBO from it) |
+| seq | int64 | no | feed message sequence |
+| message_type | string | no | `8` or `5` |
+
+`trades`: one row per DEEP Trade Report (`T`).
+
+| Column | Type | Null | Meaning |
+|---|---|---|---|
+| ts_exch_ns, ts_capture_ns, ts_send_ns, venue, symbol, seq | as above | | |
+| price, size | int64 | no | execution price × 10,000, shares |
+| trade_id | int64 | yes | IEX trade ID |
+| sale_flags | int64 | yes | sale condition flags byte |
+| message_type | string | no | `T` |
+
+Validators: `schema.validate_levels`, `schema.validate_trades`. Until Aditi's DEEP decoder exists, two stand-ins build these tables:
+- `scripts/iex_deep_extract.py` (`src/research/iex_deep.py`): reads the DEEP pcap directly, keeps event, send and capture times and the trade id. On 2022-08-01 it matches the course parser on every row (878,710 level updates, 10,526 trades) and runs in ~40 s. **Preferred.**
+- `course_parser_io.levels_table` / `trades_table`: from the course tick file (send time stands in for event time, no trade id).
+
 ## Changelog
 - v0.1: first draft (Yiqi).
 - v0.2: clarify that `ts_exch_ns` is the message event time, not the packet send time (Yiqi).
 - v0.3: adopt Aditi's format as the source of truth: `ts_recv_ns` → `ts_capture_ns`, `px` → `price`, lowercase events with `clear`, uppercase venue, execution fields, empty side = null price + size 0 (Yiqi).
 - v0.3.1: `executed_size` is 0 on non-execute rows; list all uint64 columns; warn on capture/send times before the exchange time (Yiqi).
+- v0.4-draft: proposed DEEP `levels` and `trades` tables (§8), since Feb–Apr 2025 has DEEP only (Yiqi).

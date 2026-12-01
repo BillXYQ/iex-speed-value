@@ -114,3 +114,38 @@ def test_locked_is_not_crossed():
     iex = bbo("IEX", [(0, P(500.04), P(500.07), 1), (2 * MS, P(500.01), P(500.07), 2)])
     ev = find_events(nas, iex)
     assert ev.loc[0, "locked"] and not ev.loc[0, "crossed"]   # IEX bid 500.04 == NASDAQ ask 500.04
+
+
+def _levels(rows):
+    """rows: (t, side, price, size, seq)"""
+    df = pd.DataFrame(rows, columns=["t", "side", "price", "size", "seq"])
+    df["ts_exch_ns"] = T0 + df.pop("t")
+    return df.assign(flags=1)
+
+
+def test_level_attribution_shift_cancel_execute():
+    """Three NASDAQ drops; IEX's stale 500.04 bid leaves by (1) moving one tick back,
+    (2) vanishing, (3) being traded through."""
+    from src.research.quote_lags import attribute_levels
+    nas = bbo("NASDAQ", [(0, P(500.05), P(500.06), 1),
+                         (1 * MS, P(500.02), P(500.06), 2), (5 * MS, P(500.05), P(500.06), 3),
+                         (11 * MS, P(500.02), P(500.06), 4), (15 * MS, P(500.05), P(500.06), 5),
+                         (21 * MS, P(500.02), P(500.06), 6)])
+    t1, t2, t3 = 1 * MS + 100 * US, 11 * MS + 600 * US, 21 * MS + 400 * US
+    iex = bbo("IEX", [(0, P(500.04), P(500.07), 10),
+                      (t1, P(500.03), P(500.07), 11), (5 * MS, P(500.04), P(500.07), 12),
+                      (t2, P(500.01), P(500.07), 13), (15 * MS, P(500.04), P(500.07), 14),
+                      (t3, P(500.01), P(500.07), 15)])
+    lv = _levels([(0, "B", P(500.04), 300, 1),
+                  (t1, "B", P(500.04), 0, 11), (t1, "B", P(500.03), 300, 11),      # 300 shares move back
+                  (5 * MS, "B", P(500.04), 200, 12),
+                  (t2, "B", P(500.04), 0, 13),                                     # 200 shares vanish
+                  (15 * MS, "B", P(500.04), 100, 14),
+                  (t3, "B", P(500.04), 0, 15)])                                    # 100 shares traded
+    trades = pd.DataFrame({"ts_exch_ns": [T0 + t3], "price": [P(500.04)], "size": [100]})
+    ev = attribute_levels(find_events(nas, iex, pre_window_us=0), lv, trades)
+    resp = ev[ev["outcome"] == "responded"]
+    assert resp["resp_label"].tolist() == ["shift_one_tick", "removed", "executed"]
+    assert resp["level_removed"].tolist() == [300, 200, 100]
+    t = fast_slow_table(ev)
+    assert t.loc["level moved 1 tick back (D-Limit-like)", "0 to < 350µs"] == 1.0

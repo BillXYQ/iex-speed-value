@@ -115,3 +115,18 @@ def test_time_weighted_share_skips_one_sided_time():
     # spread 1 lasts 10 ns (until the one-sided row), spread 2 lasts 10 ns; the 20 ns
     # one-sided stretch is no longer credited to spread 1
     assert share.to_dict() == {1.0: 0.5, 2.0: 0.5}
+
+
+def test_levels_and_trades_tables(tmp_path):
+    from src.research.course_parser_io import levels_table, trades_table
+    from src.research.schema import LEVEL_COLUMNS, TRADE_COLUMNS, load_table, validate_levels, validate_trades
+    levels, trades = read_tick_file(sample(tmp_path))
+    lv, tr = levels_table(levels), trades_table(trades)
+    assert list(lv.columns) == list(LEVEL_COLUMNS) and list(tr.columns) == list(TRADE_COLUMNS)
+    assert validate_levels(lv).ok and validate_trades(tr).ok
+    assert set(lv["flags"]) <= {0, 1} and (lv["flags"] == 0).sum() == int(levels["is_partial"].sum())
+    # nanosecond timestamps survive a parquet round trip exactly
+    lv.to_parquet(tmp_path / "lv.parquet", index=False)
+    back = load_table(tmp_path / "lv.parquet", "levels")
+    assert back["ts_exch_ns"].tolist() == lv["ts_exch_ns"].tolist()
+    assert back["ts_capture_ns"].tolist() == lv["ts_capture_ns"].tolist()

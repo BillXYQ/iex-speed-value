@@ -1,6 +1,9 @@
 # --- Market data (raw data lives on OneDrive, never in git) ---
 *.pcap
 *.pcap.gz
+*.pcap.zst
+*.pcapng
+*.pcapng.gz
 data/raw/
 
 # Everything under data/ except the small committed samples

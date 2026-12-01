@@ -54,7 +54,40 @@ ORDER_COLUMNS: dict[str, tuple[str, bool]] = {
     "session": ("Int64", True),
 }
 
-TABLES = {"bbo": BBO_COLUMNS, "orders": ORDER_COLUMNS}
+# DEEP (price-level) tables. PROPOSED to Aditi, not yet in her data_format.md.
+# One row per Price Level Update: `size` is the new aggregate displayed size at that
+# price (0 = level removed). `flags` is DEEP's event flag byte: 1 = event processing
+# complete; 0 = the book is mid-event (do not read a BBO from it).
+LEVEL_COLUMNS: dict[str, tuple[str, bool]] = {
+    "ts_exch_ns": ("int64", False),
+    "ts_capture_ns": ("Int64", True),
+    "ts_send_ns": ("Int64", True),
+    "venue": ("object", False),
+    "symbol": ("object", False),
+    "side": ("object", False),
+    "price": ("int64", False),
+    "size": ("int64", False),
+    "flags": ("int64", False),
+    "seq": ("int64", False),
+    "message_type": ("object", False),
+}
+
+# One row per DEEP Trade Report (executions against displayed or hidden liquidity).
+TRADE_COLUMNS: dict[str, tuple[str, bool]] = {
+    "ts_exch_ns": ("int64", False),
+    "ts_capture_ns": ("Int64", True),
+    "ts_send_ns": ("Int64", True),
+    "venue": ("object", False),
+    "symbol": ("object", False),
+    "price": ("int64", False),
+    "size": ("int64", False),
+    "trade_id": ("Int64", True),
+    "sale_flags": ("Int64", True),
+    "seq": ("int64", False),
+    "message_type": ("object", False),
+}
+
+TABLES = {"bbo": BBO_COLUMNS, "orders": ORDER_COLUMNS, "levels": LEVEL_COLUMNS, "trades": TRADE_COLUMNS}
 
 
 @dataclass
@@ -185,4 +218,35 @@ def validate_orders(df: pd.DataFrame) -> ValidationReport:
     ex = df["event"] == "execute"
     if df.loc[ex, ["executed_size", "execution_price"]].isna().any().any():
         r.errors.append("execute without executed_size/execution_price")
+    return r
+
+
+def validate_levels(df: pd.DataFrame) -> ValidationReport:
+    """Check a DEEP `levels` table (proposed format, see LEVEL_COLUMNS)."""
+    r = ValidationReport()
+    if not _check_columns(df, LEVEL_COLUMNS, r):
+        return r
+    _check_order(df, r, strict_seq=False)
+    bad_side = set(df["side"].dropna().unique()) - SIDES
+    if bad_side:
+        r.errors.append(f"side must be B/S (found {sorted(bad_side)})")
+    if (df["price"] <= 0).any():
+        r.errors.append("price: non-positive price(s)")
+    if (df["size"] < 0).any():
+        r.errors.append("size: negative size(s)")
+    if not set(df["flags"].unique()) <= {0, 1}:
+        r.warnings.append(f"unexpected event flag values: {sorted(set(df['flags'].unique()) - {0, 1})}")
+    return r
+
+
+def validate_trades(df: pd.DataFrame) -> ValidationReport:
+    """Check a DEEP `trades` table (proposed format, see TRADE_COLUMNS)."""
+    r = ValidationReport()
+    if not _check_columns(df, TRADE_COLUMNS, r):
+        return r
+    _check_order(df, r, strict_seq=False)
+    if (df["price"] <= 0).any():
+        r.errors.append("price: non-positive price(s)")
+    if (df["size"] <= 0).any():
+        r.errors.append("size: non-positive size(s)")
     return r

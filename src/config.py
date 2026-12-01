@@ -41,6 +41,20 @@ def raw_data_dir() -> Path:
     return _path("raw_data_dir")
 
 
+def iex_deep_dir() -> Path:
+    """IEX DEEP pcaps (data_feeds_YYYYMMDD_..._DEEP1.0.pcap.gz)."""
+    return raw_data_dir() / load_config()["iex_deep_subdir"]
+
+
+def iex_deep_file(date_yyyymmdd: str) -> Path:
+    return iex_deep_dir() / f"data_feeds_{date_yyyymmdd}_{date_yyyymmdd}_IEXTP1_DEEP1.0.pcap.gz"
+
+
+def xnas_day_dir(date_yyyymmdd: str) -> Path:
+    """NASDAQ ITCH 10-minute .pcap.zst files for one day. Licensed: local use only."""
+    return raw_data_dir() / load_config()["xnas_subdir"] / date_yyyymmdd
+
+
 def sample_data_dir() -> Path:
     return _path("sample_data_dir")
 

@@ -76,6 +76,20 @@ Checks to run on the first real DEEP+ day, before trusting the labels:
 
 Caveats: a user could mimic the D-Limit pattern (hence the two tiers); IEX and NASDAQ clocks need a documented comparability check; NBB here means the NBBO built from our data (IEX + NASDAQ only), not the full SIP, so when Arca or Cboe is a tick better than NASDAQ a real D-Limit move can miss the one-tick test (it is missed, not mislabelled).
 
+## 5b. With DEEP only (our Feb–Apr 2025 data)
+
+DEEP shows the total displayed size at each price, not orders. A D-Limit adjustment then looks like this, inside **one** IEX event (same timestamp, event flag set on its last message):
+- size at the stale price p drops, and
+- size at p − 1 tick (bid; p + 1 tick for an offer) rises by about the same amount, and
+- no trade report at p covers the drop.
+
+`quote_lags.attribute_levels` labels each IEX response this way: `executed` if a trade at p in the same event covers at least half the drop, else `shift_one_tick` if the size added one tick back covers at least half of the rest, else `removed` (cancel-like). What we lose compared with DEEP+:
+- a user cancel/replace one tick back in the same event looks identical, so `shift_one_tick` is an **upper bound** on D-Limit;
+- batches can't be counted order by order, and size added one tick back by an unrelated new order is mixed in;
+- with the course parser's tick file the "same event" is only the same IEX-TP packet send time, which is coarser. A proper DEEP decoder should keep each message's event timestamp.
+
+Read it together with the timing check (share faster than 350µs after the NASDAQ move), which is also an upper bound.
+
 ## 6. Other consequences for the project
 
 - DEEP+ spec history starts 2024-09-03 (v1.00); v1.02 (2025-01-14) updated the overview "for the feed launch". **DEEP+ does not exist for 2020**, so the D-Limit before/after stretch goal could only use DEEP (price levels), where modifies and deletes are not visible. Treat it as aggregate-level only.

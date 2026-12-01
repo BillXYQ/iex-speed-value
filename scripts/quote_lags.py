@@ -5,7 +5,7 @@
       [--pre-window-us 1000] [--batch-window-ns 0]
 
 Reads {parsed_data_dir}/{nasdaq,iex}/DATE/SPY_bbo.parquet. If the IEX DEEP+
-SPY_orders.parquet exists, responses are attributed to order events (D-Limit
+SPY_orders.parquet (DEEP+) exists, responses are attributed to order events (D-Limit
 reprice / cancel / execution ...) via src/research/order_fates.py. Writes
   {parsed_data_dir}/quote_lags/DATE/events.parquet                (gitignored)
   results/quote_lags_DATE_minN/summary.md, summary.json, fast_slow.csv, timing_by_group.csv,
@@ -33,9 +33,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import config  # noqa: E402
 from src.research.nbbo import build_nbbo  # noqa: E402
 from src.research.order_fates import label_events  # noqa: E402
-from src.research.quote_lags import (SPEED_BUMP_US, attribute, fast_slow_table, find_events,  # noqa: E402
+from src.research.quote_lags import (SPEED_BUMP_US, attribute, attribute_levels, fast_slow_table,  # noqa: E402
+                                     find_events,
                                      summarize, survival, timing_by_group)
-from src.research.schema import load_table, validate_bbo, validate_orders  # noqa: E402
+from src.research.schema import (load_table, validate_bbo, validate_levels,  # noqa: E402
+                                 validate_orders, validate_trades)
 
 NY = ZoneInfo("America/New_York")
 BLUE, TEXT, TEXT2, GRID = "#257de0", "#191919", "#666666", "#e5e5e5"
@@ -117,9 +119,20 @@ def main(argv: list[str] | None = None) -> None:
     ev = find_events(books["nasdaq"], books["iex"], min_move_ticks=a.min_move, window_us=a.window_us,
                      pre_window_us=a.pre_window_us, start_ns=lo, end_ns=hi)
 
-    orders_path = parsed / "iex" / a.date / "SPY_orders.parquet"
+    day_dir = parsed / "iex" / a.date
+    orders_path = day_dir / "SPY_orders.parquet"
+    levels_path, trades_path = day_dir / "SPY_levels.parquet", day_dir / "SPY_trades.parquet"
     attributed = orders_path.exists()
-    if attributed:
+    method = "DEEP+ order events" if attributed else None
+    if not attributed and levels_path.exists() and trades_path.exists():
+        # DEEP: no order IDs, classify by how the stale price level changed
+        levels, trades = load_table(levels_path, "levels"), load_table(trades_path, "trades")
+        r1, r2 = validate_levels(levels), validate_trades(trades)
+        print(f"iex levels: {len(levels):,} rows  validation: {r1}\niex trades: {len(trades):,} rows  validation: {r2}")
+        if r1.ok and r2.ok:
+            ev = attribute_levels(ev, levels, trades)
+            attributed, method = True, "DEEP price levels (no order IDs)"
+    elif attributed:
         orders = load_table(orders_path, "orders")
         rep = validate_orders(orders)
         print(f"iex orders: {len(orders):,} rows  validation: {rep}")
@@ -169,8 +182,10 @@ def main(argv: list[str] | None = None) -> None:
                   tg.to_markdown(floatfmt=".2f"),
                   "", "A fast share is an upper bound on IEX-initiated repricing: a customer reacting to an "
                   "earlier signal elsewhere (ES, Arca, Cboe) can also arrive inside 350µs of this NASDAQ move."]
-    elif not attributed:
-        lines += ["", "No DEEP+ orders table for this day, so responses are not attributed."]
+    if attributed:
+        lines += ["", f"Attribution method: {method}."]
+    else:
+        lines += ["", "No DEEP+ orders or DEEP levels/trades tables for this day, so responses are not attributed."]
     (res / "summary.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     print(f"Wrote {res}")

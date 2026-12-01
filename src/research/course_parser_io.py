@@ -114,3 +114,41 @@ def build_bbo(levels: pd.DataFrame, venue: str = "IEX", symbol: str = "SPY") -> 
     df.insert(3, "venue", venue)
     df.insert(4, "symbol", symbol)
     return df.astype({c: t for c, (t, _) in BBO_COLUMNS.items()})[list(BBO_COLUMNS)]
+
+
+def levels_table(levels: pd.DataFrame, venue: str = "IEX", symbol: str = "SPY") -> pd.DataFrame:
+    """Course tick-file levels -> the proposed DEEP `levels` table (schema.LEVEL_COLUMNS).
+
+    Stand-in until Aditi's DEEP decoder exists: ts_exch_ns here is the IEX-TP send
+    time (see read_tick_file), ts_send_ns is the same value, and flags = 0 for a
+    partial (mid-event) update, 1 for event complete.
+    """
+    from .schema import LEVEL_COLUMNS
+    out = pd.DataFrame({
+        "ts_exch_ns": levels["ts_exch_ns"].astype("int64"),
+        "ts_capture_ns": levels["ts_capture_ns"].astype("Int64"),
+        "ts_send_ns": levels["ts_exch_ns"].astype("Int64"),
+        "venue": venue, "symbol": symbol,
+        "side": levels["side"], "price": levels["price"].astype("int64"),
+        "size": levels["size"].astype("int64"),
+        "flags": np.where(levels["is_partial"], 0, 1).astype("int64"),
+        "seq": levels["seq"].astype("int64"),
+        "message_type": np.where(levels["side"] == "B", "8", "5"),
+    })
+    return out.astype({c: t for c, (t, _) in LEVEL_COLUMNS.items()})[list(LEVEL_COLUMNS)]
+
+
+def trades_table(trades: pd.DataFrame, venue: str = "IEX", symbol: str = "SPY") -> pd.DataFrame:
+    """Course tick-file trades -> the proposed DEEP `trades` table (no trade id / flags)."""
+    from .schema import TRADE_COLUMNS
+    out = pd.DataFrame({
+        "ts_exch_ns": trades["ts_exch_ns"].astype("int64"),
+        "ts_capture_ns": trades["ts_capture_ns"].astype("Int64"),
+        "ts_send_ns": trades["ts_exch_ns"].astype("Int64"),
+        "venue": venue, "symbol": symbol,
+        "price": trades["price"].astype("int64"), "size": trades["size"].astype("int64"),
+        "trade_id": pd.array([pd.NA] * len(trades), dtype="Int64"),
+        "sale_flags": pd.array([pd.NA] * len(trades), dtype="Int64"),
+        "seq": trades["seq"].astype("int64"), "message_type": "T",
+    })
+    return out.astype({c: t for c, (t, _) in TRADE_COLUMNS.items()})[list(TRADE_COLUMNS)]

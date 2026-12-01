@@ -4,6 +4,10 @@
 # Root of the raw data on OneDrive (read-only; never write here).
 raw_data_dir: "/Users/bill/Library/CloudStorage/OneDrive-UniversityofIllinois-Urbana/Course Files/FIN556"
 
+# Raw data sub-folders, relative to raw_data_dir (see CLAUDE.md for the layout).
+iex_deep_subdir: "iexdownloaderparser/data/iex_downloads/DEEP"
+xnas_subdir: "data/xnas"
+
 # Repo-relative output locations.
 sample_data_dir: "data/sample"
 # Parsed Parquet output (see docs/data_format.md). Gitignored; never write into raw_data_dir.

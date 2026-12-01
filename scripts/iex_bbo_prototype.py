@@ -5,9 +5,12 @@ file and produce descriptive statistics and figures.
   python3 scripts/iex_bbo_prototype.py \
       --tick-file iexdownloaderparser/data/text_tick_data/tick_SPY_20220801.txt.gz \
       --book-file iexdownloaderparser/data/book_snapshots/20220801_book_updates.csv.gz
+  python3 scripts/iex_bbo_prototype.py --from-parsed 20250212   # after scripts/iex_deep_extract.py
 
-Paths are relative to raw_data_dir (src/config.py). Outputs:
-  {parsed_data_dir}/iex/YYYYMMDD/SPY_bbo.parquet   (gitignored)
+Paths are relative to raw_data_dir (src/config.py); absolute paths also work (e.g. a
+course-parser run done outside the read-only raw folder). Outputs:
+  {parsed_data_dir}/iex/YYYYMMDD/SPY_bbo.parquet, SPY_levels.parquet, SPY_trades.parquet
+      (gitignored; levels/trades feed the DEEP attribution in scripts/quote_lags.py)
   results/iex_bbo_YYYYMMDD/summary.md + figures     (small, committed)
 
 Data caveat: this is DEEP (price levels), not DEEP+, and its timestamps are IEX-TP
@@ -34,8 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
 from src.research import bbo_stats as st  # noqa: E402
-from src.research.course_parser_io import build_bbo, read_tick_file  # noqa: E402
-from src.research.schema import PRICE_SCALE, validate_bbo  # noqa: E402
+from src.research.course_parser_io import build_bbo, levels_table, read_tick_file, trades_table  # noqa: E402
+from src.research.schema import PRICE_SCALE, load_table, validate_bbo, validate_levels, validate_trades  # noqa: E402
 
 # Chart styling: light surface, recessive axes, categorical slots 1-2.
 BLUE, ORANGE = "#257de0", "#f47230"
@@ -78,19 +81,29 @@ def cross_check(bbo: pd.DataFrame, book_path: Path) -> dict:
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--tick-file", required=True, help="course tick file, relative to raw_data_dir")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--tick-file", help="course tick file, relative to raw_data_dir")
+    src.add_argument("--from-parsed", metavar="YYYYMMDD",
+                     help="use SPY_bbo/SPY_trades.parquet written by scripts/iex_deep_extract.py (event timestamps)")
     p.add_argument("--book-file", help="course book_updates CSV for cross-checking (optional)")
     p.add_argument("--symbol", default="SPY")
     a = p.parse_args(argv)
 
     raw = config.raw_data_dir()
-    tick_path = raw / a.tick_file
-    date_str = re.search(r"(\d{8})", tick_path.name).group(1)
+    if a.from_parsed:
+        date_str = a.from_parsed
+        d = config.parsed_data_dir() / "iex" / date_str
+        bbo, trades = load_table(d / f"{a.symbol}_bbo.parquet", "bbo"), load_table(d / f"{a.symbol}_trades.parquet", "trades")
+        trades = trades[trades["message_type"] == "T"]  # drop trade breaks
+        ts_note = "DEEP message event time (scripts/iex_deep_extract.py)"
+    else:
+        tick_path = raw / a.tick_file
+        date_str = re.search(r"(\d{8})", tick_path.name).group(1)
+        print(f"Reading {tick_path}")
+        levels, trades = read_tick_file(tick_path)
+        bbo = build_bbo(levels, venue="IEX", symbol=a.symbol)
+        ts_note = "IEX-TP packet send time (not the message event time)"
     trade_date = dt.datetime.strptime(date_str, "%Y%m%d").date()
-
-    print(f"Reading {tick_path}")
-    levels, trades = read_tick_file(tick_path)
-    bbo = build_bbo(levels, venue="IEX", symbol=a.symbol)
     report = validate_bbo(bbo)
     print(f"BBO rows: {len(bbo):,}  validation: {report}")
     if not report.ok:
@@ -98,8 +111,16 @@ def main(argv: list[str] | None = None) -> None:
 
     out_parquet = config.parsed_data_dir() / "iex" / date_str / f"{a.symbol}_bbo.parquet"
     out_parquet.parent.mkdir(parents=True, exist_ok=True)
-    bbo.to_parquet(out_parquet, index=False)
-    print(f"Wrote {out_parquet}")
+    if not a.from_parsed:
+        bbo.to_parquet(out_parquet, index=False)
+        print(f"Wrote {out_parquet}")
+    for name, tbl, check_fn in ([] if a.from_parsed else
+                                [("levels", levels_table(levels, symbol=a.symbol), validate_levels),
+                                 ("trades", trades_table(trades, symbol=a.symbol), validate_trades)]):
+        r = check_fn(tbl)
+        print(f"{name}: {len(tbl):,} rows  validation: {r}")
+        if r.ok:
+            tbl.to_parquet(out_parquet.with_name(f"{a.symbol}_{name}.parquet"), index=False)
 
     check = cross_check(bbo, raw / a.book_file) if a.book_file else None
     if check:
@@ -169,8 +190,8 @@ def main(argv: list[str] | None = None) -> None:
     md = [
         f"# IEX {a.symbol} BBO prototype, {trade_date}",
         "",
-        "Source: course IEX DEEP parser tick file (price levels, not DEEP+). Regular hours 09:30-16:00 New York.",
-        "Timestamps: IEX-TP packet send time (not the message event time). Generated by `scripts/iex_bbo_prototype.py`.",
+        f"Source: IEX DEEP (price levels, not DEEP+), {'extracted from the pcap' if a.from_parsed else 'course parser tick file'}. Regular hours 09:30-16:00 New York.",
+        f"Timestamps: {ts_note}. Generated by `scripts/iex_bbo_prototype.py`.",
         "",
         "## Headline numbers",
         f"- BBO updates: {summary['bbo_updates']:,} ({summary['updates_per_minute']:,.0f} per minute)",
