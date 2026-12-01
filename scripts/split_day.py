@@ -113,15 +113,14 @@ def main(argv: list[str] | None = None) -> None:
     cr_idx = pd.to_datetime(cr["t0_ns"].to_numpy("int64"), utc=True).tz_convert(NY)
     crossed5 = pd.Series(cr["crossed"].to_numpy(dtype=float), index=cr_idx).resample("5min").sum()
     exposed5 = pd.Series(1.0, index=cr_idx).resample("5min").sum()
-    sp_idx = pd.to_datetime(iex["ts_exch_ns"].to_numpy("int64"), utc=True).tz_convert(NY)
-    spread = pd.Series((iex["ask_px"].astype("float64") - iex["bid_px"].astype("float64")).to_numpy() / 100,
-                       index=sp_idx).resample("5min").median()
+    bucket = pd.to_datetime(iex["ts_exch_ns"].to_numpy("int64"), utc=True).tz_convert(NY).floor("5min")
+    spread = pd.Series({k: spread_median(g) for k, g in iex.groupby(bucket)}).sort_index()  # time-weighted
     cut = pd.Timestamp(f"{day} {a.at}", tz=NY)
     fig, axes = plt.subplots(4, 1, figsize=(8, 8), sharex=True)
     series = [(price, "SPY price (NASDAQ mid, $)", "line"),
               (exposed5, "NASDAQ moves exposing IEX, per 5 min", "bar"),
               (crossed5, "takeable (crossed) events, per 5 min", "bar"),
-              (spread, "IEX spread, median per 5 min (¢)", "line")]
+              (spread, "IEX spread, time-weighted median per 5 min (¢, log scale)", "line")]
     for ax, (srs, title, kind) in zip(axes, series):
         before = srs[srs.index < cut]
         after = srs[srs.index >= cut]
@@ -139,6 +138,7 @@ def main(argv: list[str] | None = None) -> None:
         for sp in ("left", "bottom"):
             ax.spines[sp].set_color(GRID)
         ax.tick_params(colors=TEXT2, labelsize=8)
+    axes[-1].set_yscale("log")
     axes[0].text(cut, axes[0].get_ylim()[1], f" {a.at} {a.label}", color=TEXT2, fontsize=8, va="top")
     import matplotlib.dates as mdates
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=NY))
