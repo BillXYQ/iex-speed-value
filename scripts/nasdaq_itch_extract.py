@@ -36,6 +36,7 @@ from src.research.schema import validate_bbo, validate_trades  # noqa: E402
 NY = "America/New_York"
 NAME = re.compile(r"(\d{8}T\d{6})\.pcap\.zst$")
 REPO = Path(__file__).resolve().parent.parent
+CACHE_VERSION = 2  # bump when the scan changes: old caches are ignored (files can't always be deleted)
 
 
 def day_files(date_str: str) -> list[Path]:
@@ -91,9 +92,9 @@ def main(argv: list[str] | None = None) -> None:
 
     out_dir = config.parsed_data_dir() / "nasdaq" / a.date
     check_out_dir(out_dir)
-    cache_dir = out_dir / "_events"
+    cache_dir = out_dir / f"_events_v{CACHE_VERSION}"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = out_dir / "manifest.json"
+    manifest_path = out_dir / f"manifest_v{CACHE_VERSION}.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"files": {}}
 
     files = day_files(a.date)
@@ -110,7 +111,7 @@ def main(argv: list[str] | None = None) -> None:
         else:
             sys.exit("stock directory message for the symbol not found in the first files")
     locate = manifest["locate"]
-    print(f"{len(files)} files for {a.date}; {a.symbol} stock locate {locate}")
+    print(f"{len(files)} files for {a.date}; {a.symbol} stock locate {locate}", flush=True)
 
     todo = [f for f in files if not (cache_dir / (f.name + ".npz")).exists()]
     # biggest files first so the time limit is used well
@@ -123,6 +124,7 @@ def main(argv: list[str] | None = None) -> None:
             for name, st in it:
                 manifest["files"][name] = st
                 done += 1
+                print(f"  {name}: {sum(st['kept'].values()):,} messages ({time.time() - t0:.0f}s)", flush=True)
                 manifest_path.write_text(json.dumps(manifest, indent=1))
                 if time.time() - t0 > a.max_seconds and done < len(jobs):
                     pool.terminate()
