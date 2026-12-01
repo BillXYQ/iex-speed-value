@@ -29,8 +29,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
-from src.research.nasdaq_itch import (BookStats, ScanStats, build_book, concat_events,  # noqa: E402
-                                      find_locate, scan)
+from src.research.nasdaq_itch import BookStats, ScanStats, build_book, find_locate, scan  # noqa: E402
 from src.research.schema import validate_bbo, validate_trades  # noqa: E402
 
 NY = "America/New_York"
@@ -139,10 +138,10 @@ def main(argv: list[str] | None = None) -> None:
     for f in files:
         with np.load(cache_dir / (f.name + ".npz")) as z:
             parts.append({k: z[k] for k in z.files})
-    ev = concat_events(parts)
     midnight = pd.Timestamp(a.date, tz=NY).value
     bs = BookStats()
-    bbo, trades = build_book(ev, midnight, a.symbol, stats=bs)
+    bbo, trades = build_book(parts, midnight, a.symbol, stats=bs)
+    del parts
     r1, r2 = validate_bbo(bbo), validate_trades(trades)
     print(f"book: {bs}")
     print(f"bbo: {len(bbo):,} rows  validation: {r1}\ntrades: {len(trades):,} rows  validation: {r2}")

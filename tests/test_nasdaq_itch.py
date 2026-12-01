@@ -117,3 +117,13 @@ def test_chunking_and_concat():
     half = {f: v[:4] for f, v in a.items()}, {f: v[4:] for f, v in a.items()}
     c = concat_events(list(half))
     assert all(np.array_equal(a[f], c[f]) for f in a)
+
+
+def test_book_from_parts_matches_whole():
+    ev = scan(io.BytesIO(stream()).read, SPY)
+    cut = 3  # split inside the day, between two messages
+    parts = [{f: v[:cut] for f, v in ev.items()}, {f: v[cut:] for f, v in ev.items()}]
+    a, ta = build_book(ev, MIDNIGHT)
+    b, tb = build_book(parts, MIDNIGHT)
+    pd.testing.assert_frame_equal(a, b)
+    pd.testing.assert_frame_equal(ta, tb)

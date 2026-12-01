@@ -200,16 +200,35 @@ class BookStats:
                 f"(crossed {self.crossed_rows:,}, locked {self.locked_rows:,})")
 
 
-def build_book(ev: dict[str, np.ndarray], midnight_ns: int, symbol: str = "SPY",
+def _events_iter(parts):
+    """Yield (event tuple, next timestamp or None) over a list of per-file event dicts,
+    converting one part at a time to Python lists (a whole day at once does not fit
+    in a few GB of memory)."""
+    parts = [p for p in parts if len(p["kind"])]
+    for j, part in enumerate(parts):
+        cols = [part[f].tolist() for f in EVENT_FIELDS]
+        nxt_first = int(parts[j + 1]["ts"][0]) if j + 1 < len(parts) else None
+        ts = cols[1]
+        n = len(ts)
+        for i, row in enumerate(zip(*cols)):
+            yield row, (ts[i + 1] if i + 1 < n else nxt_first)
+        del cols
+
+
+def build_book(ev, midnight_ns: int, symbol: str = "SPY",
                stats: BookStats | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Replay the events into an order book. Returns (bbo, trades).
 
+    `ev` is one event dict (from `scan`) or a list of them in stream order.
     One bbo row per nanosecond timestamp at which the best bid/ask (price or size)
     ends up different from the previous row: messages that share a timestamp (e.g.
     the executions of one sweep) are treated as one event, like DEEP's event flag.
     `seq` is the index of the last message of that event in the day's SPY stream.
     """
+    from array import array
+
     st = stats if stats is not None else BookStats()
+    parts = ev if isinstance(ev, list) else [ev]
     orders: dict[int, list] = {}               # ref -> [is_bid, price, shares]
     levels = ({}, {})                          # (asks, bids): price -> shares
     heaps: tuple[list, list] = ([], [])        # asks: +price, bids: -price (lazy)
@@ -229,102 +248,105 @@ def build_book(ev: dict[str, np.ndarray], midnight_ns: int, symbol: str = "SPY",
         else:
             del lv[px]
 
-    def best(is_bid: bool) -> tuple[int | None, int]:
+    def best(is_bid: bool) -> tuple[int, int]:
         h, lv = heaps[is_bid], levels[is_bid]
         while h:
             px = -h[0] if is_bid else h[0]
             if px in lv:
                 return px, lv[px]
             heapq.heappop(h)
-        return None, 0
+        return -1, 0  # -1 = empty side
 
-    bbo_rows: list[list] = []
-    trades: list[tuple] = []
-    last_state = (None, 0, None, 0)
-    kind, ts, ref, ref2, side, shares, price, match, printable = (ev[f].tolist() for f in EVENT_FIELDS)
-    n = len(kind)
-    for i in range(n):
-        k = kind[i]
-        st.events[chr(k)] += 1
+    b_ts, b_seq, b_bp, b_bs, b_ap, b_as = (array("q") for _ in range(6))
+    t_ts, t_px, t_sz, t_match = (array("q") for _ in range(4))
+    t_kind: list[str] = []
+    last_state = (-1, 0, -1, 0)
+    counts = Counter()
+    i = -1
+    for (k, t, r, r2, sd, sh, px, mt, pr), nxt in _events_iter(parts):
+        i += 1
+        counts[k] += 1
         if k == 65:  # A
-            if ref[i] in orders:
+            if r in orders:
                 st.duplicate_add += 1
-            is_bid = side[i] == 66
-            orders[ref[i]] = [is_bid, price[i], shares[i]]
-            add(is_bid, price[i], shares[i])
-        elif k in (69, 67, 88):  # E, C, X
-            o = orders.get(ref[i])
+            is_bid = sd == 66
+            orders[r] = [is_bid, px, sh]
+            add(is_bid, px, sh)
+        elif k == 69 or k == 67 or k == 88:  # E, C, X
+            o = orders.get(r)
             if o is None:
                 st.unknown_ref += 1
             else:
-                sh = shares[i]
-                if sh > o[2]:
+                q = sh
+                if q > o[2]:
                     st.over_execution += 1
-                    sh = o[2]
-                remove(o[0], o[1], sh)
-                o[2] -= sh
+                    q = o[2]
+                remove(o[0], o[1], q)
+                o[2] -= q
                 if o[2] == 0:
-                    del orders[ref[i]]
-                if k == 69 or (k == 67 and printable[i] == 89):
-                    trades.append((ts[i], o[1] if k == 69 else price[i], shares[i], match[i], chr(k)))
+                    del orders[r]
+                if k == 69 or (k == 67 and pr == 89):
+                    t_ts.append(t); t_px.append(o[1] if k == 69 else px); t_sz.append(sh)
+                    t_match.append(mt); t_kind.append(chr(k))
         elif k == 68:  # D
-            o = orders.pop(ref[i], None)
+            o = orders.pop(r, None)
             if o is None:
                 st.unknown_ref += 1
             else:
                 remove(o[0], o[1], o[2])
         elif k == 85:  # U
-            o = orders.pop(ref[i], None)
+            o = orders.pop(r, None)
             if o is None:
                 st.unknown_ref += 1
             else:
                 remove(o[0], o[1], o[2])
-                orders[ref2[i]] = [o[0], price[i], shares[i]]
-                add(o[0], price[i], shares[i])
+                orders[r2] = [o[0], px, sh]
+                add(o[0], px, sh)
         else:  # P, Q: trades that do not touch the displayed book
-            trades.append((ts[i], price[i], shares[i], match[i], chr(k)))
-        # one bbo row per nanosecond event: wait for the last message with this timestamp
-        if i + 1 < n and ts[i + 1] == ts[i]:
+            t_ts.append(t); t_px.append(px); t_sz.append(sh); t_match.append(mt); t_kind.append(chr(k))
+        if nxt == t:  # wait for the last message with this timestamp
             continue
-        bp, bs = best(True)
-        ap, as_ = best(False)
-        state = (bp, bs, ap, as_)
+        state = (*best(True), *best(False))
         if state != last_state:
-            bbo_rows.append([ts[i], i, *state])
+            b_ts.append(t); b_seq.append(i)
+            b_bp.append(state[0]); b_bs.append(state[1]); b_ap.append(state[2]); b_as.append(state[3])
             last_state = state
+    st.events.update({chr(k): v for k, v in counts.items()})
     st.open_orders_at_end = len(orders)
 
-    def nullable(vals):
-        return pd.array([pd.NA if v is None else v for v in vals], dtype="Int64")
+    def px_col(a):
+        v = np.frombuffer(a, dtype="int64") if len(a) else np.array([], "int64")
+        return pd.arrays.IntegerArray(np.where(v < 0, 0, v), mask=v < 0)  # -1 = empty side -> null
 
-    cols = list(zip(*bbo_rows)) if bbo_rows else [[] for _ in range(6)]
-    nrow = len(bbo_rows)
+    def col(a):
+        return np.frombuffer(a, dtype="int64").copy() if len(a) else np.array([], "int64")
+
+    nrow = len(b_ts)
     bbo = pd.DataFrame({
-        "ts_exch_ns": np.array(cols[0], dtype="int64") + midnight_ns,
+        "ts_exch_ns": col(b_ts) + midnight_ns,
         "ts_capture_ns": pd.array([pd.NA] * nrow, dtype="Int64"),
         "venue": np.full(nrow, "NASDAQ", dtype=object),
         "symbol": np.full(nrow, symbol, dtype=object),
-        "bid_px": nullable(cols[2]), "bid_sz": np.array(cols[3], dtype="int64"),
-        "ask_px": nullable(cols[4]), "ask_sz": np.array(cols[5], dtype="int64"),
-        "seq": np.array(cols[1], dtype="int64"),
+        "bid_px": px_col(b_bp), "bid_sz": col(b_bs),
+        "ask_px": px_col(b_ap), "ask_sz": col(b_as),
+        "seq": col(b_seq),
     })
     both = bbo["bid_px"].notna() & bbo["ask_px"].notna()
     st.bbo_rows = nrow
     st.crossed_rows = int((both & (bbo["bid_px"] > bbo["ask_px"])).sum())
     st.locked_rows = int((both & (bbo["bid_px"] == bbo["ask_px"])).sum())
 
-    tcols = list(zip(*trades)) if trades else [[] for _ in range(5)]
-    nt = len(trades)
+    nt = len(t_ts)
     trades_df = pd.DataFrame({
-        "ts_exch_ns": np.array(tcols[0], dtype="int64") + midnight_ns,
+        "ts_exch_ns": col(t_ts) + midnight_ns,
         "ts_capture_ns": pd.array([pd.NA] * nt, dtype="Int64"),
         "ts_send_ns": pd.array([pd.NA] * nt, dtype="Int64"),
         "venue": np.full(nt, "NASDAQ", dtype=object),
         "symbol": np.full(nt, symbol, dtype=object),
-        "price": np.array(tcols[1], dtype="int64"), "size": np.array(tcols[2], dtype="int64"),
-        "trade_id": pd.array(list(tcols[3]), dtype="Int64"),
+        "price": col(t_px), "size": col(t_sz),
+        "trade_id": pd.array(col(t_match), dtype="Int64"),
         "sale_flags": pd.array([pd.NA] * nt, dtype="Int64"),
         "seq": np.arange(nt, dtype="int64"),
-        "message_type": np.array(tcols[4], dtype=object),
+        "message_type": np.array(t_kind, dtype=object),
     })
     return bbo, trades_df
