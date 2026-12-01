@@ -1,0 +1,50 @@
+{
+  "2022-08-01": {
+    "improvements": 258823,
+    "sniped": 1830,
+    "share_sniped": 0.007070469007777516,
+    "share_outbid": 0.13991028618013082,
+    "share_withdrawn": 0.8501524207663153,
+    "share_censored": 0.0028668240457764573,
+    "sniped_within_350us": 0.00015454577066180362,
+    "sniped_within_500us": 0.00021250043465997998,
+    "sniped_within_1000us": 0.00047909188905159126,
+    "sniped_within_10000us": 0.0018429583151420082,
+    "snipe_us_p10": 1849.9589,
+    "snipe_us_p50": 59115.6025,
+    "share_of_snipes_under_350us": 0.02185792349726776,
+    "peak_bin_us": 520.0
+  },
+  "2025-02-12": {
+    "improvements": 297549,
+    "sniped": 3009,
+    "share_sniped": 0.01011262010626821,
+    "share_outbid": 0.17648857835180087,
+    "share_withdrawn": 0.799764072472097,
+    "share_censored": 0.013634729069833876,
+    "sniped_within_350us": 0.00015459638580536314,
+    "sniped_within_500us": 0.0002722240706572699,
+    "sniped_within_1000us": 0.0006284679162087589,
+    "sniped_within_10000us": 0.0023996047709788975,
+    "snipe_us_p10": 2126.5318,
+    "snipe_us_p50": 66151.448,
+    "share_of_snipes_under_350us": 0.015287470920571618,
+    "peak_bin_us": 460.0
+  },
+  "2025-04-07": {
+    "improvements": 363605,
+    "sniped": 5878,
+    "share_sniped": 0.0161658943083841,
+    "share_outbid": 0.1995544615723106,
+    "share_withdrawn": 0.781202128683599,
+    "share_censored": 0.00307751543570633,
+    "sniped_within_350us": 0.0009130787530424499,
+    "sniped_within_500us": 0.0013613674179397974,
+    "sniped_within_1000us": 0.0028574964590695946,
+    "sniped_within_10000us": 0.008652246256239601,
+    "snipe_us_p10": 545.7827,
+    "snipe_us_p50": 7844.2029999999995,
+    "share_of_snipes_under_350us": 0.05648179652943178,
+    "peak_bin_us": 460.0
+  }
+}
