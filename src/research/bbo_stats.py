@@ -115,6 +115,8 @@ def summarize(bbo: pd.DataFrame, trades: pd.DataFrame | None = None) -> dict:
         "spread_ticks_time_share": {str(k): float(v) for k, v in
                                     time_weighted_share(spread_ticks(bbo), bbo).head(5).items()},
     }
+    cum = time_weighted_share(spread_ticks(bbo), bbo).sort_index().cumsum()
+    out["spread_cents_median"] = float(cum[cum >= 0.5].index[0]) if len(cum) else float("nan")
     if trades is not None and len(trades):
         out["trades"] = int(len(trades))
         out["traded_shares"] = int(trades["size"].sum())
