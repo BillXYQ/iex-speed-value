@@ -35,6 +35,6 @@ FIN 556 (UIUC Algorithmic Market Microstructure) group project: the value of spe
 | During 2024 migration (a few weeks) | ~387µs; routable orders get an extra 350µs | 37µs |
 | After 2024 migration | 350µs | negligible (ignore) |
 
-- Inbound delay is always 350µs, apart from the 2024 migration weeks noted above.
+- Inbound delay is always 350µs, apart from the 2024 migration weeks noted above. Dates, sources and the bumps these changes explain: `docs/latency_timeline.md`.
 - IEX's own inbound market data from other venues is not delayed.
 - **D-Limit** launched **2020-10-01**. The clean before/after comparison is **2020 Q3 (Jul–Sep)** vs. **Oct 2020 – Jan 2021** (ends before the Feb 2021 outbound change).

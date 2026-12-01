@@ -67,5 +67,28 @@
     "fast_share_of_responses": 0.6717267552182163,
     "tie_share_of_responses": 0.0,
     "cond_lag_us_p50": -421.6925
+  },
+  "quiet (1000 \u00b5s before)": {
+    "events": 12753,
+    "first_exposure_events": 11223,
+    "locked_events": 14,
+    "crossed_events": 25,
+    "outcome_responded": 8676,
+    "outcome_nasdaq_reverted": 2155,
+    "outcome_censored": 1922,
+    "responded_share": 0.6803105151729005,
+    "km_lag_us_p10": 142.111,
+    "km_lag_us_p25": 178.195,
+    "km_lag_us_p50": 391.584,
+    "km_lag_us_p75": 2349.779,
+    "km_lag_us_p90": NaN,
+    "still_stale_at_L0": 0.5213895580307325,
+    "still_stale_at_L100": 0.46156590749512816,
+    "still_stale_at_L350": 0.3534741996446874,
+    "still_stale_at_L1000": 0.28063697223718614,
+    "early_share_of_responses": 0.0,
+    "fast_share_of_responses": 0.6361226371599815,
+    "tie_share_of_responses": 0.0,
+    "cond_lag_us_p50": 193.708
   }
 }

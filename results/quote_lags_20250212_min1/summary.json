@@ -65,5 +65,28 @@
     "fast_share_of_responses": 0.6666666666666666,
     "tie_share_of_responses": 0.0,
     "cond_lag_us_p50": -125.619
+  },
+  "quiet (1000 \u00b5s before)": {
+    "events": 3293,
+    "first_exposure_events": 3102,
+    "locked_events": 8,
+    "crossed_events": 0,
+    "outcome_responded": 1916,
+    "outcome_censored": 1019,
+    "outcome_nasdaq_reverted": 358,
+    "responded_share": 0.5818402672335257,
+    "km_lag_us_p10": 174.255,
+    "km_lag_us_p25": 181.005,
+    "km_lag_us_p50": 527.534,
+    "km_lag_us_p75": NaN,
+    "km_lag_us_p90": NaN,
+    "still_stale_at_L0": 0.5920676505247895,
+    "still_stale_at_L100": 0.5534364486973692,
+    "still_stale_at_L350": 0.44775446471301916,
+    "still_stale_at_L1000": 0.4076854967456792,
+    "early_share_of_responses": 0.0,
+    "fast_share_of_responses": 0.6607515657620042,
+    "tie_share_of_responses": 0.0,
+    "cond_lag_us_p50": 197.2735
   }
 }
