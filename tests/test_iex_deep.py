@@ -93,3 +93,23 @@ def test_bbo_from_extracted_levels():
     bbo = build_bbo(levels_to_course_like(levels))
     # bid rows are mid-event (flags 0), so the first BBO row appears after the ask update
     assert bbo["bid_px"].iloc[-1] == 6_000_009 and bbo["ask_px"].iloc[0] == 6_000_100
+
+
+def test_resumable_matches_one_pass(tmp_path):
+    """Many tiny segments over several 'calls' give exactly the one-pass result."""
+    import gzip
+    from src.research.iex_deep import extract_symbol_resumable
+    data, _ = build_stream(600)
+    gz = tmp_path / "deep.pcap.gz"
+    gz.write_bytes(gzip.compress(data))
+    lv0, tr0 = extract_symbol(io.BytesIO(data).read, "SPY")
+    out, calls = None, 0
+    while out is None:
+        out = extract_symbol_resumable(gz, "SPY", tmp_path / "cache", segment=9_973, max_segments=4,
+                                       threads=1, log=lambda *a: None)
+        calls += 1
+    lv1, tr1, st = out
+    assert calls > 3
+    pd.testing.assert_frame_equal(lv0, lv1)
+    pd.testing.assert_frame_equal(tr0, tr1)
+    assert st.no_capture_time == 0

@@ -5,3 +5,5 @@ pyarrow
 matplotlib
 pytest
 tabulate
+rapidgzip
+zstandard

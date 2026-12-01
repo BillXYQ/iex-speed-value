@@ -119,6 +119,15 @@ Validators: `schema.validate_levels`, `schema.validate_trades`. Until Aditi's DE
 - `scripts/iex_deep_extract.py` (`src/research/iex_deep.py`): reads the DEEP pcap directly, keeps event, send and capture times and the trade id. On 2022-08-01 it matches the course parser on every row (878,710 level updates, 10,526 trades) and runs in ~40 s. **Preferred.**
 - `course_parser_io.levels_table` / `trades_table`: from the course tick file (send time stands in for event time, no trade id).
 
+## 9. NASDAQ tables from the research-side extractor (stand-in)
+
+`scripts/nasdaq_itch_extract.py` (`src/research/nasdaq_itch.py`) builds the SPY order book from the 10-minute ITCH 5.0 `.pcap.zst` files and writes `SPY_bbo.parquet` (format of §4) and `SPY_trades.parquet` (format of §8) under `{parsed_data_dir}/nasdaq/YYYYMMDD/`. **Licensed: local only, never in git.**
+- `ts_exch_ns`: ITCH timestamp (ns since midnight New York) + that midnight in UTC ns. `ts_capture_ns` is null.
+- One `bbo` row per nanosecond timestamp at which the best bid/ask ends up different (messages that share a timestamp, e.g. one sweep, count as one event). `seq` = index of the event's last SPY message in the day.
+- `trades`: displayed executions (`E`, `C` printable), non-displayed trades (`P`) and crosses (`Q`); `trade_id` = ITCH match number.
+- Checks on 2025-02-12: 8.16M SPY messages, no unknown order references, no duplicate adds, all 72,042 displayed executions at the top of their side when they happened, no crossed or locked rows.
+Aditi's parser stays the source of truth and of the Strategy Studio tick files; this is for research and cross-checks.
+
 ## Changelog
 - v0.1: first draft (Yiqi).
 - v0.2: clarify that `ts_exch_ns` is the message event time, not the packet send time (Yiqi).

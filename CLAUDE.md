@@ -21,8 +21,9 @@ FIN 556 (UIUC Algorithmic Market Microstructure) group project: the value of spe
 - That folder is **read-only for code**: never modify, move, or delete anything in it. New raw files are only added there by hand (downloads).
 - Raw data layout (source: the professor's archive https://vpn2.fintech.illinois.edu/pcaps/, campus VPN + Illinois login):
   - IEX DEEP: `iexdownloaderparser/data/iex_downloads/DEEP/data_feeds_YYYYMMDD_YYYYMMDD_IEXTP1_DEEP1.0.pcap.gz`. Only DEEP (price levels) exists for Feb–Apr 2025, no DEEP+.
-  - NASDAQ TotalView-ITCH: `data/xnas/YYYYMMDD/ny4-xnas-tvitch-a-YYYYMMDDTHHMMSS.pcap.zst` (10-minute files, UTC in the name), with `data/xnas/YYYYMMDD_server_sizes.txt` listing the server's file sizes for checking downloads.
+  - NASDAQ TotalView-ITCH: `data/xnas/YYYYMMDD/ny4-xnas-tvitch-a-YYYYMMDDTHHMMSS.pcap.zst` (10-minute files, UTC in the name), with a `YYYYMMDD_server_sizes.txt` (next to or inside the day folder) listing the server's file sizes for checking downloads. How to download a day: `docs/data_download.md`.
 - **NASDAQ (and CME) data is licensed: local use only, never anywhere public.** No raw files, no parsed NASDAQ tables and no NASDAQ rows in `data/sample/` may go into git, GitHub or any shared/public location. Aggregate results (statistics, figures) are fine. IEX data has no such restriction.
+- Parsed tables (IEX and NASDAQ) live in a local clone's gitignored `data/parsed/`; on Bill's Mac that is `~/Documents/iex-speed-value/data/parsed/`. NASDAQ-derived rows never leave that machine; only aggregate results go into `results/`.
 - Code gets paths only from `src/config.py` (backed by `config/config.example.yaml`, the gitignored `config/config.local.yaml`, or the `IEX_SPEED_RAW_DATA` env var). Don't hard-code the path anywhere else.
 - Never commit `*.pcap`, `*.pcap.gz`, `*.pcap.zst`, `*.pcapng`, `data/raw/`, or any file > 50MB. Only small IEX samples go in `data/sample/`.
 

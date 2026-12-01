@@ -12,6 +12,11 @@ DEEP message event times (unlike the course parser's tick file, which keeps only
 the packet send time). Uses rapidgzip (pip install rapidgzip) for parallel
 decompression when available; plain gzip works but is several times slower.
 
+Files above --resumable-above (default 7 GB compressed) are done in steps that each
+fit --max-seconds (seek index, then 8 GB segments of the decompressed stream, then the
+tables); run the same command again until it says "Wrote". The step state lives in
+--cache-dir (default ~/.cache/iex-speed-value/iex/YYYYMMDD).
+
 Stop-gap for the research side until Aditi's DEEP decoder exists; see
 src/research/iex_deep.py for how it finds and checks the messages.
 """
@@ -30,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
 from src.research.course_parser_io import build_bbo, read_tick_file  # noqa: E402
-from src.research.iex_deep import ExtractStats, extract_symbol, levels_to_course_like  # noqa: E402
+from src.research.iex_deep import (ExtractStats, extract_symbol, extract_symbol_resumable,  # noqa: E402
+                                   levels_to_course_like)
 from src.research.schema import validate_bbo, validate_levels, validate_trades  # noqa: E402
 
 
@@ -70,6 +76,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out-dir", help="default: {parsed_data_dir}/iex/YYYYMMDD")
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--compare-tick-file", help="course parser tick file to cross-check against (optional)")
+    p.add_argument("--max-seconds", type=float, default=140, help="time budget per run in resumable mode")
+    p.add_argument("--resumable-above", type=float, default=7e9, help="compressed bytes above which to use steps")
+    p.add_argument("--cache-dir", help="step state for resumable mode")
     a = p.parse_args(argv)
 
     pcap = Path(a.pcap) if a.pcap else config.iex_deep_file(a.date)
@@ -79,9 +88,19 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("refusing to write inside the read-only raw data folder")
 
     t0 = time.time()
-    st = ExtractStats()
-    with open_gz(pcap, a.threads) as f:
-        levels, trades = extract_symbol(f.read, a.symbol, stats=st)
+    if pcap.stat().st_size > a.resumable_above:
+        cache = Path(a.cache_dir) if a.cache_dir else Path.home() / ".cache" / "iex-speed-value" / "iex" / a.date
+        print(f"{pcap.name}: {pcap.stat().st_size / 1e9:.1f} GB, resumable mode (state in {cache})", flush=True)
+        out = extract_symbol_resumable(pcap, a.symbol, cache, max_seconds=a.max_seconds, threads=a.threads,
+                                       log=lambda *m: print(*m, flush=True))
+        if out is None:
+            print("not done: run the same command again to continue")
+            return
+        levels, trades, st = out
+    else:
+        st = ExtractStats()
+        with open_gz(pcap, a.threads) as f:
+            levels, trades = extract_symbol(f.read, a.symbol, stats=st)
     print(f"{pcap.name}: {time.time() - t0:.0f}s  {st}")
 
     r1, r2 = validate_levels(levels), validate_trades(trades)
