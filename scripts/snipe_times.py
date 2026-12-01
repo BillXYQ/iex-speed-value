@@ -50,6 +50,45 @@ def _style(ax, title, xlabel, ylabel):
     ax.tick_params(colors=TEXT2)
 
 
+def plot_bars(per_day: dict, sums: dict, res: Path) -> None:
+    """The professor's histogram: one bar panel per day, shared axes, so the shape can be
+    compared day by day. Bars = share of that day's snipes in each bin."""
+    days = list(per_day)
+    for name, edges, xlog, xlabel in (
+            ("snipe_bars.png", np.arange(0, 1_500 + PLOT_STEP, PLOT_STEP), False,
+             "time from the improved quote to the first trade against it (µs)"),
+            ("snipe_bars_log.png", np.logspace(1, 6, 51), True,
+             "time from the improved quote to the first trade against it (µs, log scale)")):
+        fig, axes = plt.subplots(len(days), 1, figsize=(8, 1.7 * len(days) + 0.8), sharex=True, sharey=True,
+                                 squeeze=False)
+        for ax, label, color in zip(axes[:, 0], days, COLORS):
+            s = per_day[label]["snipe_us"].dropna().to_numpy()
+            h, _ = np.histogram(s, bins=edges)
+            share = h / max(len(s), 1) * 100
+            ax.bar(edges[:-1], share, width=np.diff(edges), align="edge", color=color,
+                   edgecolor="white", linewidth=0.6)
+            ax.axvline(350, color=TEXT2, linewidth=1, linestyle="--")
+            sm = sums[label]
+            ax.text(0.99, 0.92, f"{label}: {len(s):,} snipes ({sm['share_sniped']:.1%} of {sm['improvements']:,} "
+                    f"improved quotes)", transform=ax.transAxes, ha="right", va="top", fontsize=8.5, color=TEXT)
+            for sp in ("top", "right"):
+                ax.spines[sp].set_visible(False)
+            for sp in ("left", "bottom"):
+                ax.spines[sp].set_color(GRID)
+            ax.tick_params(colors=TEXT2, labelsize=8)
+            ax.grid(True, axis="y", color=GRID, linewidth=0.8)
+            ax.set_axisbelow(True)
+            if xlog:
+                ax.set_xscale("log")
+        axes[0, 0].set_title("IEX SPY: histogram of snipe times, one panel per day (dashed: 350 µs speed bump)",
+                             loc="left", color=TEXT, fontsize=11, pad=8)
+        axes[-1, 0].set_xlabel(xlabel, color=TEXT2)
+        fig.text(0.01, 0.5, "% of the day's snipes per bin", rotation=90, va="center", color=TEXT2, fontsize=9)
+        fig.tight_layout(rect=(0.03, 0, 1, 1))
+        fig.savefig(res / name, dpi=150)
+        plt.close(fig)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--dates", nargs="+", required=True)
@@ -120,6 +159,8 @@ def main(argv: list[str] | None = None) -> None:
     fig.savefig(res / "sniped_within.png")
     plt.close(fig)
 
+    plot_bars(per_day, sums, res)
+
     keys = ["improvements", "sniped", "share_sniped", "share_outbid", "share_withdrawn", "share_censored",
             "sniped_within_350us", "sniped_within_500us", "sniped_within_1000us", "sniped_within_10000us",
             "snipe_us_p10", "snipe_us_p50", "share_of_snipes_under_350us", "peak_bin_us"]
@@ -136,6 +177,9 @@ def main(argv: list[str] | None = None) -> None:
              "| | " + " | ".join(sums) + " |", "|---|" + "---|" * len(sums)]
     for k in keys:
         lines.append(f"| {k} | " + " | ".join(fmt(sums[d].get(k, float('nan'))) for d in sums) + " |")
+    lines += ["", "Histograms (one panel per day, same axes): `snipe_bars.png` (first 1.5 ms, 20 µs bins) and "
+              "`snipe_bars_log.png` (all snipes, log-spaced bins from 10 µs to 1 s).",
+              "", "![](snipe_bars.png)", "![](snipe_bars_log.png)"]
     lines += ["", f"sniped_within_L = share of all improved quotes traded against within L µs. Peak = busiest "
               f"{PLOT_STEP} µs bin in 380–650 µs (only a few hundred snipes fall below 1 ms on a calm day, so "
               "the calm-day peaks are noisy).", "", "![](snipe_hist.png)", "![](sniped_within.png)", ""]
