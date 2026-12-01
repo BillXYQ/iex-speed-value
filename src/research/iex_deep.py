@@ -15,6 +15,8 @@ id u16 (0x8004 = DEEP), channel u32, session u32, payload length u16, message co
 u16, stream offset i64, first message seq i64, send time i64 (ns). Each message is
 a u16 length followed by the message. Symbol-bearing DEEP messages share the layout
 type u8, flags u8, timestamp i64 (ns), symbol 8s, ... (DEEP spec v1.0x).
+A match inside a longer symbol (e.g. "GSPY") is one byte off, so its length check
+always fails and it is counted as rejected, never decoded.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ MSG_LEN = {
     b"P": 19,                    # short sale price test status
     b"E": 18,                    # security event
     b"A": 80,                    # auction information
+    b"I": 18,                    # retail liquidity indicator (seen in 2025 DEEP files)
 }
 PLU = struct.Struct("<BBq8sIq")       # type, flags, ts, symbol, size, price
 TRADE = struct.Struct("<BBq8sIqq")    # type, sale flags, ts, symbol, size, price, trade id
