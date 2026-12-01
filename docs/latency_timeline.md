@@ -20,6 +20,7 @@ IEX's own inbound market data from other venues (what the CQI / D-Limit use) has
 - **Best-price lifetime peak** (`results/iex_speed_bump_peak/`): 485–490 µs on 2022-08-01 and 450–455 µs on 2025-02-12 and 2025-04-07. The 35 µs shift matches the 37 µs outbound latency removed in the migration: a trader reacting to IEX's own quote now sees it ~37 µs sooner. The rest ≈ 350 µs inbound + ~100 µs network and reaction.
 - **Sniped stale quotes** (`results/quote_lags_*`): the executed group rises only after ~350 µs from the NASDAQ move (median 392 µs on 2025-04-07): takers' orders must pass the inbound 350 µs.
 - **"Moved one tick back" spike at 170–180 µs** (both 2025 days, sharpest on quiet events): no speed bump in this path, consistent with IEX repricing D-Limit orders as soon as NASDAQ's data reaches it (NASDAQ's matching engine in Carteret → IEX in Secaucus) plus processing. Our reading; the path latency itself is not in a public source we have checked.
+- **Snipes of improved IEX quotes** (`results/iex_snipe_times/`, IEX data only): the first trades against a new best price jump at 460–480 µs after it appears on both 2025 days, i.e. 350 µs inbound + ~120 µs for the fastest traders to see IEX's quote and send an order. The 2022 peak sits later (520–540 µs, with the 37 µs outbound delay then still in place) but rests on few snipes.
 - **2022 extra bump near 975 µs** (≈ 2 × 487 µs): plausibly two reaction round trips; not tested.
 
 ## Sources
