@@ -35,6 +35,8 @@ MSG_LEN = {b"A": 36, b"F": 40, b"E": 31, b"C": 36, b"X": 23, b"D": 19, b"U": 35,
 DIRECTORY_LEN = 39  # 'R' stock directory
 OPEN_NS, CLOSE_NS = (9 * 3600 + 30 * 60) * 10**9, 16 * 3600 * 10**9  # since midnight New York
 EVENT_FIELDS = ["kind", "ts", "ref", "ref2", "side", "shares", "price", "match", "printable"]
+SUBCHUNK = 1 << 18  # events converted to Python objects at a time in the book builder
+HEAP_SLACK = 4096   # stale heap entries allowed before the price heaps are rebuilt
 BACK = 9216    # bytes kept before the first unhandled byte when chunks are joined (> one packet)
 MOLD_HDR = 20  # session 10s, sequence u64, message count u16
 TAIL = 64      # unhandled bytes held back at the end of a chunk (longest message is 44)
@@ -230,13 +232,17 @@ def _events_iter(parts):
             if len(q["kind"]):
                 nxt = q
                 break
-        cols = [cur[f].tolist() for f in EVENT_FIELDS]
         nxt_first = int(nxt["ts"][0]) if nxt is not None else None
-        ts = cols[1]
-        n = len(ts)
-        for i, row in enumerate(zip(*cols)):
-            yield row, (ts[i + 1] if i + 1 < n else nxt_first)
-        del cols
+        n = len(cur["kind"])
+        for lo in range(0, n, SUBCHUNK):  # convert to Python objects a slice at a time
+            hi = min(lo + SUBCHUNK, n)
+            cols = [cur[f][lo:hi].tolist() for f in EVENT_FIELDS]
+            ts = cols[1]
+            after = int(cur["ts"][hi]) if hi < n else nxt_first
+            m = hi - lo
+            for i, row in enumerate(zip(*cols)):
+                yield row, (ts[i + 1] if i + 1 < m else after)
+            del cols, ts
         cur = nxt
 
 
@@ -276,6 +282,9 @@ def build_book(ev, midnight_ns: int, symbol: str = "SPY",
 
     def best(is_bid: bool) -> tuple[int, int]:
         h, lv = heaps[is_bid], levels[is_bid]
+        if len(h) > 4 * len(lv) + HEAP_SLACK:  # drop stale entries of removed levels now and then
+            h[:] = [-p if is_bid else p for p in lv]
+            heapq.heapify(h)
         while h:
             px = -h[0] if is_bid else h[0]
             if px in lv:
@@ -352,8 +361,8 @@ def build_book(ev, midnight_ns: int, symbol: str = "SPY",
         v = np.frombuffer(a, dtype="int64") if len(a) else np.array([], "int64")
         return pd.arrays.IntegerArray(np.where(v < 0, 0, v), mask=v < 0)  # -1 = empty side -> null
 
-    def col(a):
-        return np.frombuffer(a, dtype="int64").copy() if len(a) else np.array([], "int64")
+    def col(a):  # a view on the array's buffer, no copy (the arrays are not appended to any more)
+        return np.frombuffer(a, dtype="int64") if len(a) else np.array([], "int64")
 
     nrow = len(b_ts)
     bbo = pd.DataFrame({
