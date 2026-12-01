@@ -79,17 +79,14 @@ def main(argv: list[str] | None = None) -> None:
     plt.rcParams.update({"font.size": 10, "figure.dpi": 150})
     fig, ax = plt.subplots(figsize=(8, 3.8))
     rows = []
-    for i, ((day, d), color) in enumerate(zip(data.items(), COLORS)):
+    for (day, d), color in zip(data.items(), COLORS):
         c = np.asarray(d["counts_5us_0_1000"], dtype=float)
         share = c / d["n"] * 100
-        ax.plot(centers, share, color=color, linewidth=2, label=day)
         pk, excess, base = peak(c)
         rows.append((day, d["n"], pk, excess, base))
-        y = share[int(pk // BIN_US)]
         delay = OUTBOUND_DELAY_US.get(day[:4])
-        note = f"{day}: peak {pk:.0f}–{pk + BIN_US:.0f}µs" + (f"\n(outbound delay {delay}µs)" if delay is not None else "")
-        ax.annotate(note, xy=(pk + BIN_US / 2, y), xytext=(pk + 70, y * [2.2, 0.8, 0.35, 3.5][i % 4]),
-                    color=TEXT, fontsize=9, arrowprops={"arrowstyle": "-", "color": TEXT2, "linewidth": 0.8})
+        label = f"{day}: peak {pk:.0f}–{pk + BIN_US:.0f}µs" + (f" (outbound delay {delay}µs)" if delay is not None else "")
+        ax.plot(centers, share, color=color, linewidth=2, label=label)
     ax.axvline(350, color=TEXT2, linewidth=1, linestyle="--")
     ax.set_yscale("log")
     ax.set_ylim(0.03, 10)
@@ -107,7 +104,7 @@ def main(argv: list[str] | None = None) -> None:
     for s in ("left", "bottom"):
         ax.spines[s].set_color(GRID)
     ax.tick_params(colors=TEXT2)
-    ax.legend(frameon=False, loc="upper right", labelcolor=TEXT)
+    ax.legend(frameon=False, loc="upper right", labelcolor=TEXT, fontsize=9)
     fig.tight_layout()
     fig.savefig(res / "peak.png")
     plt.close(fig)

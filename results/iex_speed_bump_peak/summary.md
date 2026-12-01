@@ -6,6 +6,7 @@ Best bid and ask lifetimes of IEX's own SPY quote, regular hours, DEEP message e
 |---|---|---|---|---|
 | 2022-08-01 | 537,934 | 485–490µs | 7,091 (baseline ~501 per bin) | 1.3% |
 | 2025-02-12 | 585,293 | 450–455µs | 85,258 (baseline ~572 per bin) | 14.6% |
+| 2025-04-07 | 841,112 | 450–455µs | 58,005 (baseline ~1,274 per bin) | 6.9% |
 
 The 2025-02-12 peak sits 35µs earlier than the 2022-08-01 peak. That matches IEX's 37µs outbound delay, which went away in the 2024 data center migration (CLAUDE.md): a trader reacting to IEX's own quote now sees it ~37µs sooner, so the reaction lands ~37µs earlier. Our reading, not yet tested: the peak is such reactions (cancels or IOCs) passing the 350µs inbound delay, which would leave ~100µs for network and reaction time. Two days only.
 
