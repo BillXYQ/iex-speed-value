@@ -19,6 +19,11 @@ Event: the IEX SPY best bid (ask) moves to a better price (a new best price is a
 | share_of_snipes_under_350us | 0.022 | 0.015 | 0.056 | 0.043 |
 | peak_bin_us | 520.000 | 460.000 | 460.000 | 480.000 |
 
+Histograms (one panel per day, same axes): `snipe_bars.png` (first 1.5 ms, 20 µs bins) and `snipe_bars_log.png` (all snipes, log-spaced bins from 10 µs to 1 s).
+
+![](snipe_bars.png)
+![](snipe_bars_log.png)
+
 sniped_within_L = share of all improved quotes traded against within L µs. Peak = busiest 20 µs bin in 380–650 µs (only a few hundred snipes fall below 1 ms on a calm day, so the calm-day peaks are noisy).
 
 ![](snipe_hist.png)
