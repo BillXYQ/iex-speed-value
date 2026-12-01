@@ -155,30 +155,31 @@ def _packet_offset(buf: bytes, first_block: int) -> int:
     raise ValueError("no DEEP packet in the first blocks")
 
 
-def extract_symbol(read, symbol: str = "SPY", chunk: int = 64 << 20,
-                   stats: ExtractStats | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Decode one symbol's price level updates and trade reports from a DEEP pcapng
-    stream. `read(n)` returns up to n decompressed bytes (b"" at the end).
+def read_header(head: bytes) -> tuple[dict[int, int], int]:
+    """(ns per timestamp tick for each interface, bytes from packet start to the IEX-TP
+    header), from the first bytes of a DEEP pcapng file."""
+    tsres, first_block = _pcapng_interfaces(head)
+    return tsres, _packet_offset(head, first_block)
 
-    Returns (levels, trades) in the proposed `levels` / `trades` formats
-    (schema.LEVEL_COLUMNS / TRADE_COLUMNS), sorted by feed sequence number.
-    """
-    st = stats if stats is not None else ExtractStats()
-    sym = symbol.encode().ljust(8)
+
+def _scan(read, sym: bytes, tsres: dict[int, int], pkt_off: int, st: ExtractStats,
+          lv: list, tr: list, base: int = 0, own_from: int = 0, own_to: int | None = None,
+          chunk: int = 64 << 20) -> None:
+    """Decode the messages whose symbol field starts at an absolute stream offset in
+    [own_from, own_to). `read(n)` returns the stream starting at absolute offset
+    `base`; it should start at least BACK bytes before own_from (packet and segment
+    headers) and run TAIL bytes past own_to (end of the last message)."""
     pat = re.compile(re.escape(sym))
-    buf = read(chunk)
-    tsres, first_block = _pcapng_interfaces(buf)
-    pkt_off = _packet_offset(buf, first_block)
-    lv: list[tuple] = []
-    tr: list[tuple] = []
-    eof = False
-    start = 0  # hits before `start` were handled in the previous round
+    buf, buf_abs, eof = read(chunk), base, False
+    start = max(own_from - base, 0)  # hits before `start` are handled (or not ours)
     while True:
         limit = len(buf) if eof else len(buf) - TAIL
         for m in pat.finditer(buf, start, max(limit, start) + 8):
             s = m.start()
             if s >= limit:
                 break
+            if own_to is not None and buf_abs + s >= own_to:
+                return
             st.hits += 1
             msg = s - 10  # symbol sits after type, flags, timestamp
             if msg < 2:
@@ -209,16 +210,158 @@ def extract_symbol(read, symbol: str = "SPY", chunk: int = 64 << 20,
                 tr.append((ts, cap, send_ns, price, size, tid, flags, seq, mtype.decode()))
             st.decoded[mtype.decode()] += 1
         if eof:
-            break
+            return
+        if own_to is not None and buf_abs + limit >= own_to:
+            return
         nxt = read(chunk)
         if not nxt:
             eof = True
         if limit > start:  # keep BACK bytes of context before the first unhandled byte
             cut = max(limit - BACK, 0)
-            buf, start = buf[cut:] + nxt, limit - cut
+            buf, start, buf_abs = buf[cut:] + nxt, limit - cut, buf_abs + cut
         else:
             buf += nxt
+
+
+def extract_symbol(read, symbol: str = "SPY", chunk: int = 64 << 20,
+                   stats: ExtractStats | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Decode one symbol's price level updates and trade reports from a DEEP pcapng
+    stream. `read(n)` returns up to n decompressed bytes (b"" at the end).
+
+    Returns (levels, trades) in the proposed `levels` / `trades` formats
+    (schema.LEVEL_COLUMNS / TRADE_COLUMNS), sorted by feed sequence number.
+    """
+    st = stats if stats is not None else ExtractStats()
+    first = read(chunk)
+    tsres, pkt_off = read_header(first)
+    pending = [first]
+
+    def read2(n):
+        return pending.pop() if pending else read(n)
+
+    lv: list[tuple] = []
+    tr: list[tuple] = []
+    _scan(read2, symbol.encode().ljust(8), tsres, pkt_off, st, lv, tr, chunk=chunk)
     return _frames(lv, tr, symbol, st)
+
+
+# --- resumable extraction of large files (state kept in a cache folder) -----------------
+
+SEGMENT = 8 << 30  # decompressed bytes per segment (~2 GB of a DEEP .gz)
+
+
+def _open_gz(path: str, threads: int):
+    import rapidgzip
+    return rapidgzip.open(str(path), parallelization=threads)
+
+
+def extract_symbol_resumable(path, symbol: str, cache_dir, max_seconds: float = 140,
+                             threads: int = 4, segment: int = SEGMENT, log=print,
+                             max_segments: int | None = None):
+    """Like extract_symbol for a .gz file on disk, but in steps that each fit a time
+    budget: (1) build a rapidgzip seek index, (2) scan fixed-size segments of the
+    decompressed stream, saving each one's rows, (3) combine. Returns (levels, trades,
+    stats) when everything is done, or None if the budget ran out (call again).
+    State lives in `cache_dir` (index, one .npz per segment, state.json)."""
+    import json
+    import os
+    import time
+
+    t0 = time.time()
+    cache = os.fspath(cache_dir)
+    os.makedirs(cache, exist_ok=True)
+    state_path = os.path.join(cache, "state.json")
+    st_size = os.path.getsize(path)
+    state = json.load(open(state_path)) if os.path.exists(state_path) else {}
+    if state.get("source_size") != st_size or state.get("symbol") != symbol or state.get("segment") != segment:
+        state = {"source_size": st_size, "symbol": symbol, "segment": segment, "done": []}
+    idx = os.path.join(cache, "index.gzidx")
+
+    def save():
+        tmp = state_path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, state_path)
+
+    if "total" not in state:  # step 1: seek index + header
+        with _open_gz(path, threads) as r:
+            head = r.read(64 << 20)
+            tsres, pkt_off = read_header(head)
+            r.export_index(idx + ".tmp")
+            total = r.seek(0, 2)
+        os.replace(idx + ".tmp", idx)
+        state.update(total=total, tsres={str(k): v for k, v in tsres.items()}, pkt_off=pkt_off)
+        save()
+        log(f"  index built ({total / 1e9:.1f} GB decompressed) in {time.time() - t0:.0f}s")
+
+    total, pkt_off = state["total"], state["pkt_off"]
+    tsres = {int(k): v for k, v in state["tsres"].items()}
+    starts = list(range(0, total, segment))
+    sym = symbol.encode().ljust(8)
+    last_dt, n_this_call = 0.0, 0
+    for a in starts:
+        if a in state["done"]:
+            continue
+        if (time.time() - t0 + 1.5 * last_dt + 5 > max_seconds
+                or (max_segments is not None and n_this_call >= max_segments)):
+            log(f"  {len(state['done'])}/{len(starts)} segments done; time budget used, run again")
+            return None
+        t1 = time.time()
+        st, lv, tr = ExtractStats(), [], []
+        lo = max(a - BACK, 0)
+        with _open_gz(path, threads) as r:
+            r.import_index(idx)
+            r.seek(lo)
+            _scan(r.read, sym, tsres, pkt_off, st, lv, tr, base=lo, own_from=a, own_to=min(a + segment, total))
+        np.savez(os.path.join(cache, f"seg_{a:015d}.npz"), **_pack(lv, tr),
+                 stats=np.array(json.dumps({"hits": st.hits, "decoded": dict(st.decoded),
+                                            "rejected": dict(st.rejected), "no_cap": st.no_capture_time,
+                                            "sessions": sorted(st.sessions)})))
+        state["done"].append(a)
+        n_this_call += 1
+        save()
+        last_dt = time.time() - t1
+        log(f"  segment {len(state['done'])}/{len(starts)}: {len(lv):,} level updates ({last_dt:.0f}s)")
+
+    if time.time() - t0 > max_seconds - 60:
+        log("  all segments done; combining needs a fresh time budget, run again")
+        return None
+    st, lv, tr = ExtractStats(), [], []
+    for a in starts:
+        with np.load(os.path.join(cache, f"seg_{a:015d}.npz")) as z:
+            s = json.loads(str(z["stats"]))
+            st.hits += s["hits"]
+            st.decoded.update(s["decoded"])
+            st.rejected.update(s["rejected"])
+            st.no_capture_time += s["no_cap"]
+            st.sessions.update(s["sessions"])
+            _unpack(z, lv, tr)
+    levels, trades = _frames(lv, tr, symbol, st)
+    return levels, trades, st
+
+
+def _pack(lv: list, tr: list) -> dict[str, np.ndarray]:
+    """Rows -> int64 arrays (-1 for a missing capture time; side/type as byte codes)."""
+    def ints(vals):
+        return np.array([-1 if v is None else v for v in vals], dtype="int64")
+    L = list(zip(*lv)) if lv else [[] for _ in range(9)]
+    T = list(zip(*tr)) if tr else [[] for _ in range(9)]
+    out = {f"lv_{k}": ints(L[i]) if k not in ("side", "mtype") else np.array([ord(x) for x in L[i]], "int64")
+           for i, k in enumerate(["ts", "cap", "send", "side", "price", "size", "flags", "seq", "mtype"])}
+    out.update({f"tr_{k}": ints(T[i]) if k != "mtype" else np.array([ord(x) for x in T[i]], "int64")
+                for i, k in enumerate(["ts", "cap", "send", "price", "size", "tid", "flags", "seq", "mtype"])})
+    return out
+
+
+def _unpack(z, lv: list, tr: list) -> None:
+    def col(name, nullable=False):
+        v = z[name].tolist()
+        return [None if (nullable and x == -1) else x for x in v]
+    lv.extend(zip(col("lv_ts"), col("lv_cap", True), col("lv_send"), [chr(x) for x in z["lv_side"].tolist()],
+                  col("lv_price"), col("lv_size"), col("lv_flags"), col("lv_seq"),
+                  [chr(x) for x in z["lv_mtype"].tolist()]))
+    tr.extend(zip(col("tr_ts"), col("tr_cap", True), col("tr_send"), col("tr_price"), col("tr_size"),
+                  col("tr_tid"), col("tr_flags"), col("tr_seq"), [chr(x) for x in z["tr_mtype"].tolist()]))
 
 
 def _frames(lv, tr, symbol, st) -> tuple[pd.DataFrame, pd.DataFrame]:
