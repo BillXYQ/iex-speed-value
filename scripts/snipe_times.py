@@ -69,8 +69,9 @@ def plot_bars(per_day: dict, sums: dict, res: Path) -> None:
                    edgecolor="white", linewidth=0.6)
             ax.axvline(350, color=TEXT2, linewidth=1, linestyle="--")
             sm = sums[label]
-            ax.text(0.99, 0.92, f"{label}: {len(s):,} snipes ({sm['share_sniped']:.1%} of {sm['improvements']:,} "
-                    f"improved quotes)", transform=ax.transAxes, ha="right", va="top", fontsize=8.5, color=TEXT)
+            ax.text(0.01, 0.95, f"{label}: {len(s):,} snipes ({sm['share_sniped']:.1%} of {sm['improvements']:,} "
+                    f"improved quotes)", transform=ax.transAxes, ha="left", va="top", fontsize=8.5, color=TEXT,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.5})
             for sp in ("top", "right"):
                 ax.spines[sp].set_visible(False)
             for sp in ("left", "bottom"):
