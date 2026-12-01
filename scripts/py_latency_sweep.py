@@ -6,6 +6,10 @@
 
 Reads {parsed_data_dir}/{iex,nasdaq}/DATE/SPY_bbo.parquet (Aditi's format). Writes
   {parsed_data_dir}/py_sweep/DATE/trades.parquet                 (gitignored)
+  {parsed_data_dir}/py_sweep/DATE/points/                         (one cached run per grid point)
+
+Resumable: each (latency, edge) run is cached as soon as it finishes, and the run stops
+starting new points after --max-seconds; run the same command again to continue.
   results/py_sweep_DATE/sweep.csv, summary.md, pnl_vs_latency.png (small, committed)
 Strategy: docs/strategy_spec.md; simplifications: src/research/backtest.py.
 """
@@ -25,7 +29,8 @@ import matplotlib.pyplot as plt
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
-from src.research.backtest import find_breakeven, find_cliff, is_profitable_at_zero, sweep  # noqa: E402
+from src.research.backtest import (Params, add_fees, find_breakeven, find_cliff,  # noqa: E402
+                                   is_profitable_at_zero, run, summarize)
 from src.research.schema import load_table, validate_bbo  # noqa: E402
 
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e5e5e5"
@@ -76,7 +81,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--date", required=True, help="YYYYMMDD")
     p.add_argument("--latencies", default="0,25,50,100,200,350,500,1000,2000")
     p.add_argument("--edges", default="1,2,3,4")
+    p.add_argument("--max-seconds", type=float, default=140, help="stop starting new grid points after this")
     a = p.parse_args(argv)
+    import time
+    t0 = time.time()
 
     day = dt.datetime.strptime(a.date, "%Y%m%d").date()
     parsed = config.parsed_data_dir()
@@ -91,10 +99,29 @@ def main(argv: list[str] | None = None) -> None:
 
     lats = [float(x) for x in a.latencies.split(",")]
     edges = [int(x) for x in a.edges.split(",")]
-    table, trades = sweep(books["iex"], books["nasdaq"], day, lats, edges)
-
     tdir = parsed / "py_sweep" / a.date
-    tdir.mkdir(parents=True, exist_ok=True)
+    pdir = tdir / "points"
+    pdir.mkdir(parents=True, exist_ok=True)
+    import pandas as pd
+    summaries, all_trades, last = [], [], 0.0
+    for n in edges:
+        for lat in lats:
+            f = pdir / f"L{lat:g}_N{n}.parquet"
+            if not f.exists():
+                if time.time() - t0 + 1.5 * last > a.max_seconds:
+                    print("time budget used; run the same command again to continue")
+                    return
+                t1 = time.time()
+                t = add_fees(run(books["iex"], books["nasdaq"], day,
+                                 Params(latency_us=float(lat), min_edge_ticks=int(n))), day)
+                t.to_parquet(f.with_suffix(".tmp"), index=False)
+                f.with_suffix(".tmp").rename(f)
+                last = time.time() - t1
+                print(f"  L = {lat:g} µs, N = {n}: {len(t)} trades ({last:.0f}s)", flush=True)
+            t = pd.read_parquet(f)
+            summaries.append({"latency_us": float(lat), "min_edge_ticks": int(n), **summarize(t)})
+            all_trades.append(t.assign(latency_us=float(lat), min_edge_ticks=int(n)))
+    table, trades = pd.DataFrame(summaries), pd.concat(all_trades, ignore_index=True)
     trades.to_parquet(tdir / "trades.parquet", index=False)
 
     res = config.results_dir() / f"py_sweep_{a.date}"
