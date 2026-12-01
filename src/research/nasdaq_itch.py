@@ -33,6 +33,7 @@ import pandas as pd
 # type -> message length (without the u16 length prefix)
 MSG_LEN = {b"A": 36, b"F": 40, b"E": 31, b"C": 36, b"X": 23, b"D": 19, b"U": 35, b"P": 44, b"Q": 40}
 DIRECTORY_LEN = 39  # 'R' stock directory
+OPEN_NS, CLOSE_NS = (9 * 3600 + 30 * 60) * 10**9, 16 * 3600 * 10**9  # since midnight New York
 EVENT_FIELDS = ["kind", "ts", "ref", "ref2", "side", "shares", "price", "match", "printable"]
 BACK = 9216    # bytes kept before the first unhandled byte when chunks are joined (> one packet)
 MOLD_HDR = 20  # session 10s, sequence u64, message count u16
@@ -189,6 +190,9 @@ class BookStats:
     duplicate_add: int = 0
     over_execution: int = 0
     empty_trades: int = 0
+    executions: int = 0
+    exec_not_at_best: int = 0          # E messages whose order was not at the top of its side
+    exec_not_at_best_regular: int = 0  # the same, 09:30-16:00 New York only
     open_orders_at_end: int = 0
     bbo_rows: int = 0
     crossed_rows: int = 0
@@ -197,7 +201,8 @@ class BookStats:
     def __str__(self) -> str:
         return (f"events {dict(self.events)}; unknown order refs {self.unknown_ref:,}; duplicate adds "
                 f"{self.duplicate_add:,}; executions/cancels larger than the order {self.over_execution:,}; "
-                f"zero-share/zero-price trade messages {self.empty_trades:,}; "
+                f"zero-share/zero-price trade messages {self.empty_trades:,}; executions not at the best price "
+                f"{self.exec_not_at_best:,} of {self.executions:,} ({self.exec_not_at_best_regular:,} in regular hours); "
                 f"open orders at end {self.open_orders_at_end:,}; bbo rows {self.bbo_rows:,} "
                 f"(crossed {self.crossed_rows:,}, locked {self.locked_rows:,})")
 
@@ -279,6 +284,12 @@ def build_book(ev, midnight_ns: int, symbol: str = "SPY",
             if o is None:
                 st.unknown_ref += 1
             else:
+                if k == 69:  # price-time priority: an executed displayed order must be at the top
+                    st.executions += 1
+                    if best(o[0])[0] != o[1]:
+                        st.exec_not_at_best += 1
+                        if OPEN_NS <= t < CLOSE_NS:
+                            st.exec_not_at_best_regular += 1
                 q = sh
                 if q > o[2]:
                     st.over_execution += 1

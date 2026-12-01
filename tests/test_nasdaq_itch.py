@@ -106,6 +106,7 @@ def test_book_and_trades():
     assert trades[["price", "size"]].values.tolist() == [[5_000_100, 50], [5_000_250, 100], [5_000_150, 10]]
     assert trades["message_type"].tolist() == ["E", "C", "P"]
     assert bs.unknown_ref == 0 and bs.open_orders_at_end == 1 and bs.crossed_rows == 0
+    assert bs.executions == 1 and bs.exec_not_at_best == 0
 
 
 def test_chunking_and_concat():
