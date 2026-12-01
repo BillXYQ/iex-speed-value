@@ -110,12 +110,13 @@ def plot_by_group(ev: pd.DataFrame, path: Path, title: str, lo: int = -600, hi: 
         share = h / len(x) * 100
         ax.plot(bins[:-1] + step / 2, share, color=color, linewidth=2, label=f"{g} (n={len(x):,})")
         k = int(share.argmax())
-        ax.annotate(f"{bins[k]:.0f}–{bins[k] + step:.0f}µs", xy=(bins[k] + step / 2, share[k]),
-                    xytext=(bins[k] + 40, share[k]), color=TEXT, fontsize=8, va="center")
+        if share[k] >= 5:  # label only a clear peak
+            ax.annotate(f"peak {bins[k]:.0f}–{bins[k] + step:.0f}µs", xy=(bins[k] + step / 2, share[k]),
+                        xytext=(bins[k] - 30, share[k]), color=TEXT, fontsize=8, va="center", ha="right")
     _style(ax, title, "lag from NASDAQ move to IEX leaving the stale price (µs)", f"% of the group per {step}µs")
     ax.set_xlim(lo, hi)
     ax.set_ylim(0, None)
-    ax.text(SPEED_BUMP_US + 15, ax.get_ylim()[1] * 0.96, "350µs", color=TEXT2, fontsize=9, va="top")
+    ax.text(SPEED_BUMP_US + 15, ax.get_ylim()[1] * 0.55, "350µs\nspeed bump", color=TEXT2, fontsize=9, va="top")
     ax.legend(frameon=False, loc="upper right", fontsize=8, labelcolor=TEXT)
     fig.tight_layout()
     fig.savefig(path)
