@@ -265,3 +265,81 @@ def timing_by_group(events: pd.DataFrame) -> pd.DataFrame:
         "share_under_350us": g.apply(lambda x: float((x < SPEED_BUMP_US).mean())),
     })
     return t.sort_values("n", ascending=False)
+
+
+# ---------------------------------------------------------------------------
+# DEEP (price levels only): attribute responses by what happened to the level
+# ---------------------------------------------------------------------------
+
+LEVEL_GROUP = {
+    "executed": "executed (sniped)",
+    "shift_one_tick": "level moved 1 tick back (D-Limit-like)",
+    "removed": "level removed (cancel-like)",
+    "unclear": "unclear",
+}
+
+
+def _level_series(levels: pd.DataFrame) -> dict:
+    """{(side, price): (ts array, size array)} in time/seq order."""
+    lv = levels.sort_values(["ts_exch_ns", "seq"], kind="stable")
+    out = {}
+    for (side, px), g in lv.groupby(["side", "price"], sort=False):
+        out[(side, int(px))] = (g["ts_exch_ns"].to_numpy("int64"), g["size"].to_numpy("int64"))
+    return out
+
+
+def _size(series: dict, side: str, px: int, t: int, inclusive: bool) -> int:
+    s = series.get((side, px))
+    if s is None:
+        return 0
+    i = np.searchsorted(s[0], t, side="right" if inclusive else "left") - 1
+    return int(s[1][i]) if i >= 0 else 0
+
+
+def attribute_levels(events: pd.DataFrame, levels: pd.DataFrame, trades: pd.DataFrame,
+                     majority: float = 0.5) -> pd.DataFrame:
+    """Q2 without order IDs (DEEP): classify each response by the size changes in the
+    IEX event at the response timestamp.
+
+    For a stale bid at p (ask: mirror image), with q = p - 1 tick:
+      removed  = size at p just before the event - size at p after it
+      traded   = trade-report size at price p in the same event (same ts_exch_ns)
+      moved_in = increase of the size at q in the same event
+    resp_label = executed        if min(traded, removed) >= majority * removed
+                 shift_one_tick  elif min(moved_in, removed - traded) >= majority * removed
+                 removed         elif removed > 0
+                 unclear         otherwise (e.g. the level changed in another event)
+    `shift_one_tick` matches a D-Limit adjustment (1 MPV behind the unstable level) but
+    also a user cancel/replace one tick back, so it is an upper bound on D-Limit, like
+    the timing argument. Size and trade columns are kept for sensitivity checks.
+    """
+    series = _level_series(levels)
+    tr = trades.groupby(["ts_exch_ns", "price"])["size"].sum().to_dict() if len(trades) else {}
+    rows = []
+    for e in events.itertuples(index=False):
+        if e.outcome != "responded":
+            rows.append((pd.NA, pd.NA, pd.NA, None))
+            continue
+        side = "B" if e.side == "bid" else "S"
+        p = int(e.iex_exposed_px)
+        q = p - TICK if side == "B" else p + TICK
+        t = int(e.t_resp_ns)
+        removed = _size(series, side, p, t, False) - _size(series, side, p, t, True)
+        moved_in = max(_size(series, side, q, t, True) - _size(series, side, q, t, False), 0)
+        traded = int(tr.get((t, p), 0))
+        if removed > 0 and min(traded, removed) >= majority * removed:
+            label = "executed"
+        elif removed > 0 and min(moved_in, removed - min(traded, removed)) >= majority * removed:
+            label = "shift_one_tick"
+        elif removed > 0:
+            label = "removed"
+        else:
+            label = "unclear"
+        rows.append((removed, traded, moved_in, label))
+    out = events.copy()
+    out["level_removed"] = pd.array([r[0] for r in rows], dtype="Int64")
+    out["level_traded"] = pd.array([r[1] for r in rows], dtype="Int64")
+    out["next_level_added"] = pd.array([r[2] for r in rows], dtype="Int64")
+    out["resp_label"] = pd.Series([r[3] for r in rows], index=out.index, dtype="object")
+    out["resp_group"] = out["resp_label"].map(LEVEL_GROUP)
+    return out

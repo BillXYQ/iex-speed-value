@@ -11,7 +11,7 @@ Status: draft v2 (slimmed). No dates; the timeline is an ordered sequence of sta
 When a quote changes on NASDAQ, how long until the same change shows up on IEX? How much of that response comes from **IEX repricing its customers' D-Limit orders** (IEX's inbound market data is not delayed) versus **customers canceling their own orders** (their messages must pass IEX's 350µs inbound speed bump)? And at what latency does trading against stale IEX quotes stop paying?
 
 Core work:
-1. **Measurement study** on IEX DEEP+ (order-by-order) and NASDAQ ITCH data, SPY only.
+1. **Measurement study** on IEX and NASDAQ ITCH data, SPY only. The professor's archive has IEX **DEEP (price levels)** for our NASDAQ dates (Feb–Apr 2025), not DEEP+ (order-by-order), so the plan below runs on DEEP and uses DEEP+ only if it turns up.
 2. **One taking strategy** in Strategy Studio that trades against stale IEX quotes after NASDAQ moves.
 3. **Latency sweep**: start at zero latency, increase until PnL falls off a cliff. The cliff approximates the speed of the fastest trader doing this trade.
 
@@ -61,11 +61,12 @@ The lag distribution is bimodal: a fast mode well under 350µs, including negati
 
 | Data | Use | Status |
 |---|---|---|
-| IEX HIST DEEP+ (DPLS), order-by-order | Research (order fates) + Strategy Studio ticks | C++ parser to build from the course DEEP parser |
-| NASDAQ TotalView-ITCH | Trigger events + Strategy Studio ticks | Source to confirm; build on last year's group_01 pipeline |
+| IEX DEEP (price levels), Feb 3 – Apr 30, 2025 | Research (Q1–Q3) + Strategy Studio ticks | In the professor's archive (campus VPN). 2025-02-12 downloaded. Needs a DEEP decoder that keeps message event timestamps (the course parser keeps only send time) |
+| NASDAQ TotalView-ITCH, Feb 3 – Apr 30, 2025 (61 days) | Trigger events + Strategy Studio ticks | In the professor's archive, 10-minute `.pcap.zst` files. 2025-02-12 downloaded and checked. **Licensed: local use only, never in git or anywhere public** (aggregate results are fine) |
+| IEX DEEP+ (order-by-order) | Direct Q2 attribution | Not in the archive for 2025; asked the professor. Code is ready if it appears |
 | IEX DEEP (already parsed: SPY, 2022-08-01) | Strategy Studio warm-up, early prototyping | Done |
 
-If DEEP+ cannot be obtained: see `docs/data_contingency.md` (WRDS TAQ or Databento IEX top of book; D-Limit before/after becomes the Q2 test).
+Where the files sit on disk: see CLAUDE.md ("Raw data layout"). Background on the earlier fallback options: `docs/data_contingency.md`.
 
 **Scope**
 - Symbol: SPY only.
@@ -96,6 +97,12 @@ If DEEP+ cannot be obtained: see `docs/data_contingency.md` (WRDS TAQ or Databen
 - Output: lag histogram/CDF; share of each fate.
 
 ### 4.3 Repricing vs. customer cancel
+**With DEEP (what we have):** no order IDs, so we read what happened to the stale price level in the IEX event at the response time (`quote_lags.attribute_levels`):
+- shares at the stale price disappear and about as many appear **one tick less aggressive** in the same event → "moved one tick back" (what a D-Limit adjustment looks like, but also a user's cancel/replace, so an upper bound);
+- shares disappear and a trade report at that price in the same event covers them → executed (sniped);
+- shares simply disappear → cancel-like.
+
+**With DEEP+ (if it appears):**
 1. DEEP+ flags/event types, if they mark exchange-initiated repricing.
 2. Order ID kept with a new price (repricing) vs. delete (cancel).
 3. Timing: a customer reacting to *this* NASDAQ change cannot arrive within 350µs, but one reacting to an earlier signal elsewhere can. So timing is a consistency check, not proof: compare the timing of labelled D-Limit reprices with plain cancels (if cancels also pile up under 350µs, there is an earlier common signal or a clock offset).
@@ -188,7 +195,7 @@ iex-speed-value/
 - **Yiqi**: write the shared data format with Aditi; build a small synthetic sample to develop research code.
 
 ### Stage 1 — IEX prototype (1 day)
-- **Aditi**: DEEP+ parser → orders + bbo for SPY; check the BBO against the DEEP output.
+- **Aditi**: DEEP decoder with message event timestamps → `levels`, `trades`, `bbo` for SPY (proposed tables in `docs/data_format.md` §8); check the BBO against the course parser. DEEP+ `orders` only if DEEP+ turns up.
 - **Qunbo**: warm-up backtest on the existing IEX SPY tick file (2022-08-01); learn the CRA export and latency setting.
 - **Yiqi**: research code on synthetic data, then on real IEX data; evaluation script that reads Qunbo's CRA export.
 
@@ -248,6 +255,7 @@ While parsers are in progress, Yiqi works on synthetic/existing data and Qunbo l
 | Risk | Fallback |
 |---|---|
 | No NASDAQ data | IEX-only study: stale-quote survival after IEX's own BBO moves, plus the latency sweep |
+| No DEEP+ (the case for Feb–Apr 2025) | Price-level arithmetic + timing (§4.3); both give upper bounds on D-Limit |
 | DEEP+ cannot flag repricing | Order-ID + timing heuristics (§4.3) |
 | Too few events | More days or lower thresholds |
 | Backtest fills too optimistic | Compare with stale-quote survival measured in the data |

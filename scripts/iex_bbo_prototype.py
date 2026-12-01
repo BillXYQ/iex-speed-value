@@ -6,8 +6,10 @@ file and produce descriptive statistics and figures.
       --tick-file iexdownloaderparser/data/text_tick_data/tick_SPY_20220801.txt.gz \
       --book-file iexdownloaderparser/data/book_snapshots/20220801_book_updates.csv.gz
 
-Paths are relative to raw_data_dir (src/config.py). Outputs:
-  {parsed_data_dir}/iex/YYYYMMDD/SPY_bbo.parquet   (gitignored)
+Paths are relative to raw_data_dir (src/config.py); absolute paths also work (e.g. a
+course-parser run done outside the read-only raw folder). Outputs:
+  {parsed_data_dir}/iex/YYYYMMDD/SPY_bbo.parquet, SPY_levels.parquet, SPY_trades.parquet
+      (gitignored; levels/trades feed the DEEP attribution in scripts/quote_lags.py)
   results/iex_bbo_YYYYMMDD/summary.md + figures     (small, committed)
 
 Data caveat: this is DEEP (price levels), not DEEP+, and its timestamps are IEX-TP
@@ -34,8 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src import config  # noqa: E402
 from src.research import bbo_stats as st  # noqa: E402
-from src.research.course_parser_io import build_bbo, read_tick_file  # noqa: E402
-from src.research.schema import PRICE_SCALE, validate_bbo  # noqa: E402
+from src.research.course_parser_io import build_bbo, levels_table, read_tick_file, trades_table  # noqa: E402
+from src.research.schema import PRICE_SCALE, validate_bbo, validate_levels, validate_trades  # noqa: E402
 
 # Chart styling: light surface, recessive axes, categorical slots 1-2.
 BLUE, ORANGE = "#257de0", "#f47230"
@@ -100,6 +102,12 @@ def main(argv: list[str] | None = None) -> None:
     out_parquet.parent.mkdir(parents=True, exist_ok=True)
     bbo.to_parquet(out_parquet, index=False)
     print(f"Wrote {out_parquet}")
+    for name, tbl, check_fn in (("levels", levels_table(levels, symbol=a.symbol), validate_levels),
+                                ("trades", trades_table(trades, symbol=a.symbol), validate_trades)):
+        r = check_fn(tbl)
+        print(f"{name}: {len(tbl):,} rows  validation: {r}")
+        if r.ok:
+            tbl.to_parquet(out_parquet.with_name(f"{a.symbol}_{name}.parquet"), index=False)
 
     check = cross_check(bbo, raw / a.book_file) if a.book_file else None
     if check:

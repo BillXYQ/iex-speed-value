@@ -18,9 +18,13 @@ FIN 556 (UIUC Algorithmic Market Microstructure) group project: the value of spe
 ## Data and paths
 - Raw data lives on OneDrive, outside the repo:
   `/Users/bill/Library/CloudStorage/OneDrive-UniversityofIllinois-Urbana/Course Files/FIN556`
-- That folder is **read-only**: never modify, move, or delete anything in it.
+- That folder is **read-only for code**: never modify, move, or delete anything in it. New raw files are only added there by hand (downloads).
+- Raw data layout (source: the professor's archive https://vpn2.fintech.illinois.edu/pcaps/, campus VPN + Illinois login):
+  - IEX DEEP: `iexdownloaderparser/data/iex_downloads/DEEP/data_feeds_YYYYMMDD_YYYYMMDD_IEXTP1_DEEP1.0.pcap.gz`. Only DEEP (price levels) exists for Feb–Apr 2025, no DEEP+.
+  - NASDAQ TotalView-ITCH: `data/xnas/YYYYMMDD/ny4-xnas-tvitch-a-YYYYMMDDTHHMMSS.pcap.zst` (10-minute files, UTC in the name), with `data/xnas/YYYYMMDD_server_sizes.txt` listing the server's file sizes for checking downloads.
+- **NASDAQ (and CME) data is licensed: local use only, never anywhere public.** No raw files, no parsed NASDAQ tables and no NASDAQ rows in `data/sample/` may go into git, GitHub or any shared/public location. Aggregate results (statistics, figures) are fine. IEX data has no such restriction.
 - Code gets paths only from `src/config.py` (backed by `config/config.example.yaml`, the gitignored `config/config.local.yaml`, or the `IEX_SPEED_RAW_DATA` env var). Don't hard-code the path anywhere else.
-- Never commit `*.pcap`, `*.pcap.gz`, `data/raw/`, or any file > 50MB. Only small samples go in `data/sample/`.
+- Never commit `*.pcap`, `*.pcap.gz`, `*.pcap.zst`, `*.pcapng`, `data/raw/`, or any file > 50MB. Only small IEX samples go in `data/sample/`.
 
 ## IEX latency: set it by the data date
 | Period | Inbound (orders) | Outbound (incl. market data) |

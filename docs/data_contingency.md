@@ -2,6 +2,8 @@
 
 Author: Yiqi (Yiqi Xu). Status: proposal for the team, 2026-11-28.
 
+> **Update 2026-11-30: resolved.** The professor's archive (https://vpn2.fintech.illinois.edu/pcaps/, campus VPN) has IEX **DEEP** (price levels, no DEEP+) for every NASDAQ day, Feb 3 – Apr 30, 2025. We use DEEP for Q1, Q3 and Q4, and price-level arithmetic plus timing for Q2 (PROJECT_PLAN §4.3). Options B–D below are no longer needed. The rest of this note is kept for the record.
+
 ## Where we stand
 
 - NASDAQ TotalView-ITCH for SPY, 2025-02-03 to 2025-04-30, is on the course VM.
