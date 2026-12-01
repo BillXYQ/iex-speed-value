@@ -93,6 +93,35 @@ def plot_survival(km, pre_us: float, window_us: float, path: Path, title: str) -
     plt.close(fig)
 
 
+GROUP_COLORS = ["#257de0", "#f47230", "#00b894"]  # categorical slots 1-3 (validated all-pairs)
+
+
+def plot_by_group(ev: pd.DataFrame, path: Path, title: str, lo: int = -600, hi: int = 1500, step: int = 10) -> None:
+    """Lag distribution per responder group on a linear axis: share of each group's
+    responses per 10µs bin, so groups of different size compare by shape."""
+    r = ev[(ev["outcome"] == "responded") & ev["resp_group"].notna()]
+    groups = r["resp_group"].value_counts()
+    groups = [g for g in groups.index if not str(g).startswith("unclear")][:3]
+    bins = np.arange(lo, hi + step, step)
+    fig, ax = plt.subplots(figsize=(8, 3.8), dpi=150)
+    for g, color in zip(groups, GROUP_COLORS):
+        x = r.loc[r["resp_group"] == g, "lag_us"].to_numpy(dtype=float)
+        h, _ = np.histogram(x, bins=bins)
+        share = h / len(x) * 100
+        ax.plot(bins[:-1] + step / 2, share, color=color, linewidth=2, label=f"{g} (n={len(x):,})")
+        k = int(share.argmax())
+        ax.annotate(f"{bins[k]:.0f}–{bins[k] + step:.0f}µs", xy=(bins[k] + step / 2, share[k]),
+                    xytext=(bins[k] + 40, share[k]), color=TEXT, fontsize=8, va="center")
+    _style(ax, title, "lag from NASDAQ move to IEX leaving the stale price (µs)", f"% of the group per {step}µs")
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(0, None)
+    ax.text(SPEED_BUMP_US + 15, ax.get_ylim()[1] * 0.96, "350µs", color=TEXT2, fontsize=9, va="top")
+    ax.legend(frameon=False, loc="upper right", fontsize=8, labelcolor=TEXT)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--date", required=True, help="YYYYMMDD")
@@ -163,6 +192,7 @@ def main(argv: list[str] | None = None) -> None:
     if not fs.empty:
         fs.to_csv(res / "fast_slow.csv")
         tg.to_csv(res / "timing_by_group.csv")
+        plot_by_group(ev, res / "lag_by_group.png", f"IEX SPY {d}: when each kind of response happens")
 
     def fmt(x):
         return f"{x:,.1f}" if isinstance(x, float) else f"{x:,}"
@@ -186,6 +216,9 @@ def main(argv: list[str] | None = None) -> None:
         lines += ["", f"Attribution method: {method}."]
     else:
         lines += ["", "No DEEP+ orders or DEEP levels/trades tables for this day, so responses are not attributed."]
+    figs = [f for f in ("lag_histogram.png", "stale_quote_survival.png", "lag_by_group.png") if (res / f).exists()]
+    if figs:
+        lines += ["", "## Figures", ""] + [f"![]({f})" for f in figs]
     (res / "summary.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     print(f"Wrote {res}")
