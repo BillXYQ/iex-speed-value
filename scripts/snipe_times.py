@@ -32,7 +32,8 @@ from src.research.snipe import improved_quotes, summarize  # noqa: E402
 
 COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # categorical slots 1-4, fixed order
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e5e5e5"
-STEP, MAX_US = 10, 3_000
+STEP, MAX_US = 10, 3_000   # stored histogram
+PLOT_STEP = 20             # plotted (and peak-search) bins: a few hundred snipes a day is noisy at 10 µs
 OUTBOUND_US = {"2022": 37, "2025": 0}  # CLAUDE.md / docs/latency_timeline.md
 
 
@@ -66,7 +67,7 @@ def main(argv: list[str] | None = None) -> None:
         out.mkdir(parents=True, exist_ok=True)
         ev.to_parquet(out / "improved_quotes.parquet", index=False)
         label = day.isoformat()
-        sums[label] = summarize(ev)
+        sums[label] = summarize(ev, step_us=PLOT_STEP)
         s = ev["snipe_us"].dropna().to_numpy()
         h, _ = np.histogram(s, bins=np.arange(0, MAX_US + STEP, STEP))
         counts[label] = {"sniped": int(len(s)), "improvements": int(len(ev)), "counts_10us_0_3000": h.tolist()}
@@ -81,20 +82,23 @@ def main(argv: list[str] | None = None) -> None:
     # histogram of snipe times: share of each day's snipes per 10 µs
     plt.rcParams.update({"font.size": 10, "figure.dpi": 150})
     fig, ax = plt.subplots(figsize=(8, 3.8))
-    centers = np.arange(0, MAX_US, STEP) + STEP / 2
+    k = PLOT_STEP // STEP
+    centers = np.arange(0, MAX_US, PLOT_STEP) + PLOT_STEP / 2
     for (label, c), color in zip(counts.items(), COLORS):
-        share = np.asarray(c["counts_10us_0_3000"], float) / max(c["sniped"], 1) * 100
+        h = np.asarray(c["counts_10us_0_3000"], float).reshape(-1, k).sum(axis=1)
+        share = h / max(c["sniped"], 1) * 100
         pk = sums[label].get("peak_bin_us", np.nan)
         delay = OUTBOUND_US.get(label[:4])
-        tag = f"{label}: {c['sniped']:,} snipes, peak {pk:.0f}–{pk + STEP:.0f}µs" + (
+        tag = f"{label}: {c['sniped']:,} snipes, peak {pk:.0f}–{pk + PLOT_STEP:.0f}µs" + (
             f" (outbound delay {delay}µs)" if delay is not None else "")
         ax.plot(centers, share, color=color, linewidth=2, label=tag)
     ax.axvline(350, color=TEXT2, linewidth=1, linestyle="--")
-    ax.set_xlim(0, 2_000)
+    ax.set_xlim(0, 1_500)
     ax.set_ylim(0, None)
-    ax.text(360, ax.get_ylim()[1] * 0.55, "350µs\nspeed bump", color=TEXT2, fontsize=9, va="top")
+    ax.text(340, ax.get_ylim()[1] * 0.97, "350µs\nspeed bump", color=TEXT2, fontsize=9, va="top", ha="right")
     _style(ax, "IEX SPY: time from an improved quote to the first trade against it",
-           "time since the improved best price appeared (µs, DEEP event time)", "% of the day's snipes per 10µs")
+           "time since the improved best price appeared (µs, DEEP event time)",
+           f"% of the day's snipes per {PLOT_STEP}µs")
     ax.legend(frameon=False, loc="upper right", fontsize=8, labelcolor=TEXT)
     fig.tight_layout()
     fig.savefig(res / "snipe_hist.png")
@@ -132,8 +136,9 @@ def main(argv: list[str] | None = None) -> None:
              "| | " + " | ".join(sums) + " |", "|---|" + "---|" * len(sums)]
     for k in keys:
         lines.append(f"| {k} | " + " | ".join(fmt(sums[d].get(k, float('nan'))) for d in sums) + " |")
-    lines += ["", "sniped_within_L = share of all improved quotes traded against within L µs. Peak bin searched "
-              "in 380–650 µs.", "", "![](snipe_hist.png)", "![](sniped_within.png)", ""]
+    lines += ["", f"sniped_within_L = share of all improved quotes traded against within L µs. Peak = busiest "
+              f"{PLOT_STEP} µs bin in 380–650 µs (only a few hundred snipes fall below 1 ms on a calm day, so "
+              "the calm-day peaks are noisy).", "", "![](snipe_hist.png)", "![](sniped_within.png)", ""]
     (res / "summary.md").write_text("\n".join(lines))
     print("\n".join(lines))
 
