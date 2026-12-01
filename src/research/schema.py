@@ -115,17 +115,31 @@ def empty_bbo() -> pd.DataFrame:
 
 
 def load_table(path: str | Path, table: str) -> pd.DataFrame:
-    """Read one of Aditi's Parquet tables and cast columns to the dtypes above."""
+    """Read one of Aditi's Parquet tables and cast columns to the dtypes above.
+
+    Integers are read as nullable types (the default reader turns integer columns
+    with nulls into float64, which corrupts ns timestamps and order IDs). Text
+    columns are read dictionary-encoded, so a column like `venue` holds references
+    to one shared string instead of one Python string per row: on a busy day the
+    NASDAQ bbo has ~9M rows and per-row strings alone would not fit in memory."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
     spec = TABLES[table]
-    # numpy_nullable keeps integer columns with nulls as Int64/UInt64; the default
-    # reader turns them into float64, which corrupts ns timestamps and order IDs.
-    df = pd.read_parquet(path, dtype_backend="numpy_nullable")
-    missing = [c for c in spec if c not in df.columns]
+    pf = pq.ParquetFile(path)
+    names = pf.schema_arrow.names
+    missing = [c for c in spec if c not in names]
     if missing:
         raise ValueError(f"{path}: missing columns {missing}")
+    nullable_int = {pa.int8(): pd.Int64Dtype(), pa.int16(): pd.Int64Dtype(), pa.int32(): pd.Int64Dtype(),
+                    pa.int64(): pd.Int64Dtype(), pa.uint8(): pd.Int64Dtype(), pa.uint16(): pd.Int64Dtype(),
+                    pa.uint32(): pd.Int64Dtype(), pa.uint64(): pd.UInt64Dtype()}
+    df = pf.read(columns=list(spec)).to_pandas(strings_to_categorical=True, types_mapper=nullable_int.get,
+                                               self_destruct=True)
+    for c, (dtype, _) in spec.items():
+        if dtype == "object":
+            df[c] = df[c].astype("object")  # categorical -> object array of shared strings
     df = df.astype({c: t for c, (t, _) in spec.items()})[list(spec)]
-    for c in df.columns[df.dtypes == "string"]:
-        df[c] = df[c].astype("object")
     return df
 
 
