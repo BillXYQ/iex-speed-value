@@ -6,7 +6,7 @@ Built by `scripts/compare_days.py` from the aggregate results in `results/` (no 
 |---|---|---|---|
 | type | calm | volatile | volatile |
 | note | CPI day | −5% to +3% intraday, VIX 60 | tariff pause, S&P +9.5% |
-| IEX spread median (¢) |  |  |  |
+| IEX spread median (¢) | 5 | 81 | 58 |
 | IEX BBO updates/min | 3,142 | 2,436 | 1,531 |
 | NASDAQ moves exposing IEX | 33,163 | 102,117 | 46,088 |
 | crossed (takeable) | 15 | 1,334 | 207 |
