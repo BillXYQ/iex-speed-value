@@ -188,6 +188,7 @@ class BookStats:
     unknown_ref: int = 0
     duplicate_add: int = 0
     over_execution: int = 0
+    empty_trades: int = 0
     open_orders_at_end: int = 0
     bbo_rows: int = 0
     crossed_rows: int = 0
@@ -196,6 +197,7 @@ class BookStats:
     def __str__(self) -> str:
         return (f"events {dict(self.events)}; unknown order refs {self.unknown_ref:,}; duplicate adds "
                 f"{self.duplicate_add:,}; executions/cancels larger than the order {self.over_execution:,}; "
+                f"zero-share/zero-price trade messages {self.empty_trades:,}; "
                 f"open orders at end {self.open_orders_at_end:,}; bbo rows {self.bbo_rows:,} "
                 f"(crossed {self.crossed_rows:,}, locked {self.locked_rows:,})")
 
@@ -302,8 +304,10 @@ def build_book(ev, midnight_ns: int, symbol: str = "SPY",
                 remove(o[0], o[1], o[2])
                 orders[r2] = [o[0], px, sh]
                 add(o[0], px, sh)
-        else:  # P, Q: trades that do not touch the displayed book
+        elif sh > 0 and px > 0:  # P, Q: trades that do not touch the displayed book
             t_ts.append(t); t_px.append(px); t_sz.append(sh); t_match.append(mt); t_kind.append(chr(k))
+        else:  # e.g. a cross message reporting no shares crossed
+            st.empty_trades += 1
         if nxt == t:  # wait for the last message with this timestamp
             continue
         state = (*best(True), *best(False))
