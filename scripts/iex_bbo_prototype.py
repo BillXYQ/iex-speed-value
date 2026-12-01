@@ -202,6 +202,7 @@ def main(argv: list[str] | None = None) -> None:
         f"- Best ask price lifetime (µs): {fmt(summary['ask_price_lifetime_us'])}",
         f"- Best prices that lasted < 350µs: bid {under_bump['bid']:.1%}, ask {under_bump['ask']:.1%}",
         f"- Spread, share of time by cents: {json.dumps({k: round(v, 4) for k, v in summary['spread_ticks_time_share'].items()})}",
+        f"- Spread, time-weighted median: {summary['spread_cents_median']:g}¢",
         "",
         "## Data checks",
         f"- Validation (full day): {report}",

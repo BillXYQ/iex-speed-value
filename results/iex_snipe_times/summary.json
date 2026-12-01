@@ -46,5 +46,21 @@
     "snipe_us_p50": 7844.2029999999995,
     "share_of_snipes_under_350us": 0.05648179652943178,
     "peak_bin_us": 460.0
+  },
+  "2025-04-09": {
+    "improvements": 223507,
+    "sniped": 3110,
+    "share_sniped": 0.013914553011762495,
+    "share_outbid": 0.2964247204785532,
+    "share_withdrawn": 0.6783411705226234,
+    "share_censored": 0.011319555987060808,
+    "sniped_within_350us": 0.0005995337953621139,
+    "sniped_within_500us": 0.0009753609506637376,
+    "sniped_within_1000us": 0.0022639111974121617,
+    "sniped_within_10000us": 0.0072525692707610945,
+    "snipe_us_p10": 616.1406000000001,
+    "snipe_us_p50": 8426.67,
+    "share_of_snipes_under_350us": 0.043086816720257236,
+    "peak_bin_us": 480.0
   }
 }
