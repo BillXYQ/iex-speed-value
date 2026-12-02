@@ -40,7 +40,7 @@ SPEED_BUMP_US = 350
 
 
 def plot(table, path, title, col="net_base", ylabel="net PnL after base fees ($)", zero_line=True,
-         direct_labels=True):
+         direct_labels=False):
     edges = sorted(table["min_edge_ticks"].unique())
     colors = RAMP[:len(edges)] if len(edges) <= len(RAMP) else [RAMP[-1]] * len(edges)
     fig, ax = plt.subplots(figsize=(7.5, 4), dpi=150)
@@ -57,11 +57,13 @@ def plot(table, path, title, col="net_base", ylabel="net PnL after base fees ($)
     ax.set_xscale("symlog", linthresh=25)
     ax.set_xlim(left=0, right=max(lats) * 1.15)
     ax.set_xticks(lats)
-    ax.set_xticklabels([f"{x:g}" for x in lats])
+    # µs below 1 ms, ms from 1 ms; 500 left unlabelled so it doesn't run into 350 on the log axis
+    ax.set_xticklabels(["" if x == 500 else f"{x:g}" if x < 1000 else f"{x / 1000:g} ms" for x in lats])
     ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     ax.axvline(SPEED_BUMP_US, color=GRID, linewidth=1, linestyle="--")
     ax.set_title(title, loc="left", color=TEXT, fontsize=12, pad=10)
-    ax.set_xlabel("reaction latency L (µs, IEX order also waits the 350µs speed bump)", color=TEXT2)
+    ax.set_xlabel("reaction latency L (µs unless marked ms; the IEX order also waits the 350 µs speed bump)",
+                  color=TEXT2)
     ax.set_ylabel(ylabel, color=TEXT2)
     ax.grid(True, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
