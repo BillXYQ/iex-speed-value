@@ -121,7 +121,7 @@ Validators: `schema.validate_levels`, `schema.validate_trades`. Until Aditi's DE
 
 ## 9. NASDAQ tables from the research-side extractor (stand-in)
 
-`scripts/nasdaq_itch_extract.py` (`src/research/nasdaq_itch.py`) builds the SPY order book from the 10-minute ITCH 5.0 `.pcap.zst` files and writes `SPY_bbo.parquet` (format of §4) and `SPY_trades.parquet` (format of §8) under `{parsed_data_dir}/nasdaq/YYYYMMDD/`. **Licensed: local only, never in git.**
+`scripts/nasdaq_itch_extract.py` (`src/research/nasdaq_itch.py`) builds the SPY order book from the 10-minute ITCH 5.0 `.pcap.zst` files and writes `SPY_bbo.parquet` (format of §4) and `SPY_trades.parquet` (format of §8) under `{parsed_data_dir}/nasdaq/YYYYMMDD/`. **Licensed: team-internal only, never in this public repo.**
 - `ts_exch_ns`: ITCH timestamp (ns since midnight New York) + that midnight in UTC ns. `ts_capture_ns` is null.
 - One `bbo` row per nanosecond timestamp at which the best bid/ask ends up different (messages that share a timestamp, e.g. one sweep, count as one event). `seq` = index of the event's last SPY message in the day.
 - `trades`: displayed executions (`E`, `C` printable), non-displayed trades (`P`) and crosses (`Q`); `trade_id` = ITCH match number.
