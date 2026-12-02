@@ -4,6 +4,8 @@
 Team (3): Qunbo Zhou (lead), Aditi Bhatt, Yiqi Xu
 Status: draft v2 (slimmed). No dates; the timeline is an ordered sequence of stages.
 
+**Update 2026-12-01:** the team switched to a split by days: each member runs 3 days end to end (data → results) with the same strategy and the same Python backtester (`docs/strategy_spec.md` v2), and the report combines all 9 days. Yiqi's days: 2025-02-12, 2025-04-07, 2025-04-09. Stages 1–4 below describe the earlier shared pipeline (parsers → Strategy Studio tick files → sweep).
+
 ---
 
 ## 0. Summary

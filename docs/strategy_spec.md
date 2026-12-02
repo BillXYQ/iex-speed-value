@@ -1,64 +1,76 @@
-# Strategy Spec v1: Stale-Quote Taker on IEX
+# Strategy Spec v2: Stale-Quote Taker on IEX (team's common backtest)
 
-From: Yiqi (Yiqi Xu), for Qunbo (Strategy Studio). Status: draft v1, open to changes.
-Purpose: one simple taking strategy whose **reaction latency** we sweep to find where it stops paying after fees (research question Q4). Simplicity beats PnL: the result is the PnL-vs-latency curve, not a profitable strategy.
+From: Yiqi (Yiqi Xu). Status: **v2, agreed 2026-12-01**. Each of us runs this same strategy with the same Python backtester on our own 3 days; the report combines all 9 days.
+Purpose: one simple taking strategy whose **reaction latency** we sweep to find where it stops paying after fees (Q4). The result is the PnL-vs-latency curve, not a profitable strategy.
+
+Changes from v1: the Python event-level backtester (`src/research/backtest.py`) replaces Strategy Studio as the common backtest (the professor OK'd our own backtester); data is IEX DEEP (price levels), not DEEP+; latency grid extended to 10 ms; per-day outputs fixed so 9 days can be merged.
 
 ## 1. Idea
 
-NASDAQ moves first. For a short time IEX still shows the old price. Buy the stale IEX offer (or sell into the stale IEX bid), then hedge immediately on NASDAQ. Our order to IEX has to pass IEX's **350µs inbound speed bump**, so the stale quote must survive at least `L + 350µs`, where `L` is our reaction latency. D-Limit orders that IEX reprices inside that window escape us. How often that happens is part of what we want to measure.
+NASDAQ moves first. For a short time IEX still shows the old price. Buy the stale IEX offer (or sell into the stale IEX bid), then hedge on NASDAQ. Our order has to pass IEX's **350 µs inbound speed bump**, so the stale quote must survive `L + 350 µs`, where `L` is our own reaction latency.
 
-## 2. Data and setup
+## 2. Data
 
-- Symbol SPY; IEX DEEP+ and NASDAQ ITCH merged tick files (Aditi), Feb–Apr 2025 dates. These dates are after IEX's 2024 data-center move, so IEX **outbound** delay is negligible and only the **350µs inbound** delay applies.
-- Days: tune on 3 in-sample days, report on 2 out-of-sample days. Same parameters for every latency in the sweep.
-- Trade 09:30:30–15:59:00 New York time only. Skip while either venue is halted or the NASDAQ book is crossed/locked.
+- SPY, one trading day at a time, Feb–Apr 2025: IEX DEEP pcap + NASDAQ TotalView-ITCH (professor's archive or Box). After IEX's 2024 data-center move only the 350 µs **inbound** delay applies.
+- Input: two best bid/offer tables, `{parsed}/iex/DATE/SPY_bbo.parquet` and `{parsed}/nasdaq/DATE/SPY_bbo.parquet`, in the shared format (`docs/data_format.md`).
+- Clocks: exchange timestamps on both venues (IEX DEEP message event time, NASDAQ ITCH timestamp). Don't use capture times (the professor's IEX tick files' first column is 37 s ahead).
+- Trading window: 09:30:30–15:59:00 New York time.
 
 ## 3. Signal
 
-On every NASDAQ best bid/offer update (time `t0`, NASDAQ tick timestamp):
+On every NASDAQ best bid/offer update at `t0`, using the IEX quote in force at `t0`:
 
 | Side | Condition | Edge per share |
 |---|---|---|
-| Buy on IEX | IEX best ask `A_iex` ≤ NASDAQ best bid `B_nsdq` − `N` ticks | `B_nsdq − A_iex` |
-| Sell on IEX | IEX best bid `B_iex` ≥ NASDAQ best ask `A_nsdq` + `N` ticks | `B_iex − A_nsdq` |
+| Buy on IEX | IEX ask ≤ NASDAQ bid − `N` ticks | NASDAQ bid − IEX ask |
+| Sell on IEX | IEX bid ≥ NASDAQ ask + `N` ticks | IEX bid − NASDAQ ask |
 
-- `N` (minimum edge in cents) is the main tuning parameter. Grid: 1, 2, 3, 4.
-- Fee check: round trip ≈ IEX take $0.0030 + NASDAQ take $0.0030 + SEC Section 31 on the sell leg (27.80 per million of notional ≈ $0.016 at $580) ≈ **2.2¢/share** (`config/fees.yaml`). So with base fees we expect **N ≥ 3** is needed; N = 1–2 shows the zero-fee picture.
-- One signal per side per `t0`; ignore new signals on a side while an order on that side is in flight.
+`N` = minimum edge in cents (1 tick = 1¢).
 
 ## 4. Orders
 
-1. **IEX leg**: at `t0 + L + 350µs` (simulated arrival at IEX's book, see §5) send an **IOC limit** at the stale price (`A_iex` to buy, `B_iex` to sell), size `min(IEX displayed size at that price, 100 shares)`. Re-check nothing at send time: the whole point is that the book may have changed while we were "in flight".
-2. **NASDAQ hedge**: on each IEX fill, immediately send an **IOC limit** for the filled quantity on the opposite side on NASDAQ at the current NASDAQ best price, arriving at `t_fill + L`. Allow the limit to be up to 1 tick worse than the signal price.
-3. **Unhedged leftovers** (hedge missed): retry the hedge as IOC at the then-best NASDAQ price every 1 ms for up to 100 ms, then flatten at the NASDAQ best price however bad. Count these separately (§7).
-4. **Limits**: max |position| 500 shares; flat at 15:59:00. Tag every order with its `signal_id` and leg (`IEX`/`HEDGE`/`FLATTEN`).
+1. **IEX leg:** IOC limit at the stale IEX price, size ≤ 100 shares and ≤ the displayed size. It reaches IEX's book at `t0 + L + 350 µs` and fills against IEX's best price then, if at or better than the limit, up to the displayed size there.
+2. **NASDAQ hedge:** at `fill time + L`, at NASDAQ's best price if within 1 tick of the signal price; otherwise retry every 1 ms for up to 100 ms, then flatten at the best price however bad.
+3. One order per side in flight (from `t0` until the hedge is done). The same IEX quote spell is never taken twice.
 
-## 5. Latency
+Simplifications (say them in the report): top of book only, no market impact, NASDAQ hedges fill in full at the top price, nobody else competes for the stale quote.
 
-- `L` = our one-way reaction latency, from the NASDAQ update to our order arriving at IEX's speed-bump entry (and from an IEX fill to the hedge arriving at NASDAQ).
-- Strategy Studio's `latencyToExchange` is in integer **milliseconds** (confirmed 2026-11-28) (`docs/vm_environment.md`), so it cannot express 350µs. Keep the simulator latency at **0** and delay sends **inside the strategy** with timers, like group_01's `VenueArbPlusLatencyStrategy` (`latency_ns`):
-  - IEX leg: schedule the send at `t0 + L + 350µs`.
-  - Hedge / flatten: schedule at event time + `L`.
-- Sweep grid for `L` (µs): **0, 25, 50, 100, 200, 350, 500, 1000, 2000**, then refine around the cliff. Note that small `L` values are below the physical one-way latency between NASDAQ's and IEX's data centers; we still run them and mark the physical floor on the chart.
-- Unit check done (Qunbo, 2026-11-28): `-latency_to_exchange 1` → entry to fill exactly 1 ms. For the sweep, give each run a name with its L (or one folder per L); `evaluate_backtest.py --latency-map` accepts run ids or folder names.
+## 5. Grid (same for everyone)
 
-## 6. What to export per run (for `scripts/evaluate_backtest.py`)
+- `N` = 1, 2, 3, 4 ¢
+- `L` = 0, 25, 50, 100, 200, 350, 500, 1,000, 2,000, 5,000, 10,000 µs (the script's default)
 
-- One run per (`L`, `N`, day) with the strategy name encoding them, e.g. `SQT_L0350_N3`.
-- CRA exports: `export_cra_file` → `_fill.csv`, `_order.csv`, `_pnl.csv` (all three).
-- `sweep.csv` with columns `run,latency_us` mapping each run name to `L`.
-- A small signal log from the strategy (CSV): `signal_id, t0, side, nasdaq_px, iex_px, iex_size, edge_ticks, send_time`. This lets us count signals that never filled and check them against the order-fate research (which ones were D-Limit-repriced away).
+## 6. Fees
 
-## 7. How we evaluate (Yiqi)
+`config/fees.yaml`, all four scenarios are computed for every run:
 
-Per run, with our venue fees (not Strategy Studio's flat fee): net PnL, PnL per share, number of signals, IEX fill rate (filled / sent), hedge slippage, unhedged/flatten PnL separately, max drawdown. Main outputs: **fill rate vs `L`** (share of signals whose stale IEX quote is still there on arrival; fee-free, so it isolates speed) and **net PnL vs `L`** for each fee scenario (`base`, `iex_tier2`, `no_sec31`, `zero`). Two cliff numbers (`src/research/cliffs.py`): **L_50**, where net PnL halves vs. the smallest `L`, and **L_0**, where it reaches zero; none if the strategy does not pay at the smallest `L`. `no_sec31` matters for SPY: at ~$580 the Section 31 fee (~1.6¢ per round trip) is larger than both exchange fees together and went to $0 on 2025-05-14, so it should not decide our answer about speed. N = 3¢ may produce few trades in 3–5 days; look at N = 1–2¢ under `no_sec31` and the fill-rate curve too. Report in-sample and out-of-sample separately.
+| Scenario | IEX take | NASDAQ take | SEC Section 31 on sells |
+|---|---|---|---|
+| `base` (main) | $0.0030 | $0.0030 | $27.80 per $1M (≈1.6¢/share at ~$580) |
+| `iex_tier2` | $0.0022 | $0.0030 | yes |
+| `no_sec31` | $0.0030 | $0.0030 | no (the rule from 2025-05-14) |
+| `zero` | 0 | 0 | no |
 
-## 8. Not in v1 (possible v2)
+Round trip under `base` ≈ 2.2¢/share, so N ≥ 3¢ is needed to profit.
 
-Exit on IEX instead of hedging on NASDAQ; size above 100 shares or walking multiple levels; using other venues as signal; predicting D-Limit repricing; any market making.
+## 7. How to run one day
 
-## Open questions for Qunbo
+Paths come from `config/config.local.yaml` (copy `config/config.example.yaml`) or the `IEX_SPEED_RAW_DATA` env var. Download how-to: `docs/data_download.md`. Each command is resumable: run it again until it prints done.
 
-1. Can a single strategy instance subscribe to both IEX and NASDAQ depth and route orders to each market center?
-2. Do Strategy Studio timers have µs resolution in backtests?
-3. Does the fill simulator match an IEX IOC against the historical book at the simulated arrival time, including partial fills?
+```
+python3 scripts/iex_deep_extract.py --date YYYYMMDD
+python3 scripts/nasdaq_itch_extract.py --date YYYYMMDD
+python3 scripts/py_latency_sweep.py --date YYYYMMDD
+```
+
+Optional, for Q1–Q3 on your days: `scripts/quote_lags.py --date YYYYMMDD`, `scripts/snipe_times.py --dates …`.
+
+## 8. What to share per day (for the 9-day merge)
+
+The folder `results/py_sweep_YYYYMMDD/`: `sweep.csv` (one row per `L` × `N`: signals, filled orders, fill rate, shares, gross PnL, net PnL under each fee scenario, hedge outcomes), `sweep_quiet.csv` (same, only signals with no top-of-book update on either venue in the 1 ms before), `summary.md` and the charts. These are aggregates, so they can go anywhere. Parsed NASDAQ tables stay inside the team, never in a public repo.
+
+Also say which day type you think it is (calm / medium / volatile) and anything unusual that happened that day.
+
+## 9. How we report
+
+Per day and combined over 9 days, by day type: net PnL vs `L` for each `N` (`base` and `no_sec31`), fill rate vs `L`, and the cliff (`L_50`: PnL halves vs `L` = 0; `L_0`: PnL reaches zero; none if not profitable at `L` = 0). Busy vs quiet from `sweep_quiet.csv`.
