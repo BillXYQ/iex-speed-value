@@ -1,7 +1,7 @@
 # Downloading a day of raw data
 
 Author: Yiqi (Yiqi Xu). Source: the professor's archive (campus VPN + Illinois login).
-NASDAQ data is licensed: keep it on your own machine, never in git or anywhere shared (CLAUDE.md).
+NASDAQ data is licensed: fine to share inside the team, never in this public repo or anywhere public (CLAUDE.md).
 
 ## Steps (Chrome)
 1. `chrome://settings/downloads`: turn off "Ask where to save each file"; set the location to

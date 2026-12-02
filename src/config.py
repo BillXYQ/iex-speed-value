@@ -51,7 +51,7 @@ def iex_deep_file(date_yyyymmdd: str) -> Path:
 
 
 def xnas_day_dir(date_yyyymmdd: str) -> Path:
-    """NASDAQ ITCH 10-minute .pcap.zst files for one day. Licensed: local use only."""
+    """NASDAQ ITCH 10-minute .pcap.zst files for one day. Licensed: team-internal only, never public."""
     return raw_data_dir() / load_config()["xnas_subdir"] / date_yyyymmdd
 
 

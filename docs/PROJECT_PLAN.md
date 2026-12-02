@@ -62,7 +62,7 @@ The lag distribution is bimodal: a fast mode well under 350µs, including negati
 | Data | Use | Status |
 |---|---|---|
 | IEX DEEP (price levels), Feb 3 – Apr 30, 2025 | Research (Q1–Q3) + Strategy Studio ticks | In the professor's archive (campus VPN). 2025-02-12 downloaded. Research side extracts SPY with `scripts/iex_deep_extract.py` (event timestamps, ~40 s/day); Aditi's DEEP decoder is the long-term source and Strategy Studio tick files |
-| NASDAQ TotalView-ITCH, Feb 3 – Apr 30, 2025 (61 days) | Trigger events + Strategy Studio ticks | In the professor's archive, 10-minute `.pcap.zst` files. 2025-02-12 downloaded, checked and parsed locally (`scripts/nasdaq_itch_extract.py`, ~1 min/day). **Licensed: local use only, never in git or anywhere public** (aggregate results are fine) |
+| NASDAQ TotalView-ITCH, Feb 3 – Apr 30, 2025 (61 days) | Trigger events + Strategy Studio ticks | In the professor's archive, 10-minute `.pcap.zst` files. 2025-02-12 downloaded, checked and parsed locally (`scripts/nasdaq_itch_extract.py`, ~1 min/day). **Licensed: share only inside the team, never in this public repo or anywhere public** (aggregate results are fine) |
 | IEX DEEP+ (order-by-order) | Direct Q2 attribution | Not in the archive for 2025; asked the professor. Code is ready if it appears |
 | IEX DEEP (already parsed: SPY, 2022-08-01) | Strategy Studio warm-up, early prototyping | Done |
 
