@@ -2,7 +2,7 @@
 """Python latency sweep of the stale-quote taker on parsed IEX + NASDAQ bbo data.
 
   python3 scripts/py_latency_sweep.py --date 20250303 \
-      [--latencies 0,25,50,100,200,350,500,1000,2000] [--edges 1,2,3,4]
+      [--latencies 0,25,50,100,200,350,500,1000,2000,5000,10000] [--edges 1,2,3,4]
 
 Reads {parsed_data_dir}/{iex,nasdaq}/DATE/SPY_bbo.parquet (Aditi's format). Writes
   {parsed_data_dir}/py_sweep/DATE/trades.parquet                 (gitignored)
@@ -79,7 +79,7 @@ def plot(table, path, title, col="net_base", ylabel="net PnL after base fees ($)
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--date", required=True, help="YYYYMMDD")
-    p.add_argument("--latencies", default="0,25,50,100,200,350,500,1000,2000")
+    p.add_argument("--latencies", default="0,25,50,100,200,350,500,1000,2000,5000,10000")
     p.add_argument("--edges", default="1,2,3,4")
     p.add_argument("--max-seconds", type=float, default=140, help="stop starting new grid points after this")
     p.add_argument("--quiet-us", type=float, default=1_000,
